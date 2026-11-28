@@ -686,7 +686,7 @@ class SurfacePassTests(unittest.TestCase):
             forest_tree_model=r"o\tree\les_nw_jehl_ctver_pruhozi.p3d",
         )
         resolved = _resolved_forest_profile_models(spec)
-        self.assertEqual(resolved["forest_tree_model"], spec.forest_tree_model)
+        self.assertEqual(resolved["forest_tree_model"], r"o\tree\les_nw_jehl_T1.p3d")
         self.assertEqual(resolved["forest_everon_steep_model"], NOGOVA_PINE_FOREST_STEEP_MODEL)
         self.assertEqual(resolved["forest_single_tree_model"], NOGOVA_PINE_SINGLE_TREE_MODEL)
         self.assertEqual(resolved["forest_roadside_tree_model"], NOGOVA_PINE_ROADSIDE_TREE_MODEL)
@@ -761,12 +761,26 @@ class SurfacePassTests(unittest.TestCase):
                     obj.model_path.casefold() for obj in result.objects
                     if "les" in obj.model_path.casefold()
                     and ("ctver" in obj.model_path.casefold()
-                         or "trojuhelnik" in obj.model_path.casefold())
+                         or "trojuhelnik" in obj.model_path.casefold()
+                         or "les_nw_jehl_t" in obj.model_path.casefold())
                 }
-                # Require an actual emitted matching triangle, rather than
-                # allowing an empty result to satisfy the no-Data3D assertion.
-                self.assertIn(triangle.casefold(), polygons)
-                self.assertTrue(polygons <= {primary.casefold(), triangle.casefold()})
+                if "jehl" in primary:
+                    t1 = r"o\tree\les_nw_jehl_t1.p3d"
+                    t2 = r"o\tree\les_nw_jehl_t2.p3d"
+                    self.assertIn(t1, polygons)
+                    self.assertIn(t2, polygons)
+                    self.assertTrue(polygons <= {t1, t2, triangle.casefold()})
+                    pair = [obj for obj in result.objects if obj.model_path.casefold() in {t1, t2}]
+                    self.assertTrue(all(isinstance(obj, TerrainShearedWorldObject) for obj in pair))
+                    self.assertEqual(sum(obj.model_path.casefold() == t1 for obj in pair),
+                                     sum(obj.model_path.casefold() == t2 for obj in pair))
+                    for first, second in zip(pair[::2], pair[1::2]):
+                        self.assertEqual((first.x, first.z, first.heading_degrees),
+                                         (second.x, second.z, second.heading_degrees))
+                        self.assertAlmostEqual(second.y - first.y, 0.215, delta=0.01)
+                else:
+                    self.assertIn(triangle.casefold(), polygons)
+                    self.assertTrue(polygons <= {primary.casefold(), triangle.casefold()})
 
     def test_kolgujev_surface_profile_uses_stock_cain_roles(self) -> None:
         paths = surface_texture_wire_paths("cwr_cain", "kolgujev")

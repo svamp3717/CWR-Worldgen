@@ -473,7 +473,7 @@ class GuiCommandTests(unittest.TestCase):
         self.assertEqual(
             command[command.index("--forest-polygon-sink-fraction") + 1], "0.25"
         )
-        self.assertEqual(NOGOVA_PINE_FOREST_BLOCK_MODEL, r"o\tree\les_nw_jehl_ctver_pruhozi.p3d")
+        self.assertEqual(NOGOVA_PINE_FOREST_BLOCK_MODEL, r"o\tree\les_nw_jehl_T1.p3d")
         self.assertEqual(NOGOVA_PINE_FOREST_STEEP_MODEL, r"o\tree\les_nw_jehl_trojuhelnik.p3d")
 
     def test_resistance_pine_vegetation_does_not_change_ground_texture(self) -> None:

@@ -75,6 +75,8 @@ KOLGUJEV_HILLSIDE_TREE_MODEL = r"data3d\str smrk ridky.p3d"
 # explicit so neither named preset silently falls back to Data3D trees.
 NOGOVA_LEAF_FOREST_STEEP_MODEL = r"o\tree\les_nw_trojuhelnik.p3d"
 NOGOVA_PINE_FOREST_STEEP_MODEL = r"o\tree\les_nw_jehl_trojuhelnik.p3d"
+NOGOVA_PINE_FOREST_BLOCK_MODEL = r"o\tree\les_nw_jehl_T1.p3d"
+NOGOVA_PINE_LEGACY_BLOCK_MODEL = r"o\tree\les_nw_jehl_ctver_pruhozi.p3d"
 NOGOVA_LEAF_SINGLE_TREE_MODEL = r"o\tree\Javor01.p3d"
 NOGOVA_LEAF_ROADSIDE_TREE_MODEL = r"o\tree\Javor02.p3d"
 NOGOVA_LEAF_ROADSIDE_TREE_MODELS: tuple[str, ...] = (
@@ -182,7 +184,11 @@ def _resolved_forest_profile_models(spec: "Milestone9Spec") -> dict[str, object]
     """Resolve profile defaults without clobbering explicit custom model paths."""
 
     forest_tree_model = str(spec.forest_tree_model)
-    folded = forest_tree_model.casefold()
+    folded = forest_tree_model.replace("/", "\\").casefold()
+    if folded == NOGOVA_PINE_LEGACY_BLOCK_MODEL.casefold():
+        # Migrate the previous named pine preset to the Resistance T1/T2 pair.
+        forest_tree_model = NOGOVA_PINE_FOREST_BLOCK_MODEL
+        folded = forest_tree_model.casefold()
     nogova_pine = folded.startswith(r"o\tree\les_nw_jehl_")
     nogova_leaf = folded.startswith(r"o\tree\les_nw_") and not nogova_pine
     if nogova_leaf or nogova_pine:

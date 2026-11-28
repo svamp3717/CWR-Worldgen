@@ -8,6 +8,8 @@ on:
     paths:
       - "src/cwr_worldgen/osm.py"
       - "src/cwr_worldgen/milestone9.py"
+      - "src/cwr_worldgen/gui.py"
+      - "tests/test_gui.py"
       - "src/cwr_worldgen/stock_forest_roots.py"
       - "tests/test_milestone9.py"
       - ".github/workflows/everon-forest-grounding.yml"

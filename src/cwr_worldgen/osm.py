@@ -20,7 +20,11 @@ from .cache import CACHE_SCHEMA_VERSION, atomic_write_bytes, cache_key, streamin
 from .building_semantics import is_actual_church
 from .fence_openings import fence_opening_chunk_indices
 from .model import OsmSpec, TerrainShearedWorldObject, WorldObject
-from .stock_forest_roots import EVERON_T1_ROOTS, EVERON_TRIANGLE_ROOTS
+from .stock_forest_roots import (
+    EVERON_T1_ROOTS, EVERON_TRIANGLE_ROOTS,
+    NOGOVA_PINE_T1_ROOTS, NOGOVA_PINE_T2_ROOTS, NOGOVA_PINE_TRIANGLE_ROOTS,
+    NOGOVA_PINE_T1_LIFT, NOGOVA_PINE_T2_LIFT, NOGOVA_PINE_TRIANGLE_LIFT,
+)
 from .network import (
     OVERPASS_RATE_LIMIT_BACKOFF_SECONDS,
     OVERPASS_REFERER,
@@ -100,6 +104,13 @@ NOGOVA_LEAF_FOREST_ORIGIN_LIFT_METRES = 9.0
 NOGOVA_LEAF_FOREST_BLOCK_OFFSET = (-4.646399093000856, -7.1054660744863)
 NOGOVA_LEAF_FOREST_TRIANGLE_OFFSET = (4.344323451769405, 7.22297196061644)
 NOGOVA_LEAF_FOREST_MAXIMUM_SHEAR = 0.60
+
+# Resistance pine T1/T2 use matching textures and complementary half-cell
+# geometry. Unlike the obsolete jehl_ctver_pruhozi, they are a stock pair.
+NOGOVA_PINE_FOREST_BLOCK_MODEL = r"o\tree\les_nw_jehl_T1.p3d"
+NOGOVA_PINE_FOREST_SECONDARY_MODEL = r"o\tree\les_nw_jehl_T2.p3d"
+NOGOVA_PINE_FOREST_TRIANGLE_MODEL = r"o\tree\les_nw_jehl_trojuhelnik.p3d"
+NOGOVA_PINE_FOREST_MAXIMUM_SHEAR = 0.60
 
 # Stock Kolgujev/Cain forest geometry measured from the supplied cain.wrp.
 # Every full Cain forest cell pairs the T1 and T2 squares; triangle blocks occupy
@@ -3847,6 +3858,7 @@ def _stock_forest_root_fit(
     roots: Sequence[tuple[float, float, float]], *,
     centre_height: float, gradient_x: float, gradient_z: float,
     maximum_burial: float, maximum_plane_relief: float | None = None,
+    origin_lift: float = EVERON_FOREST_ORIGIN_LIFT_METRES,
 ) -> tuple[float, float, float] | None:
     """Ground measured stock forest root samples with the actual WRP transform.
 
@@ -3860,7 +3872,7 @@ def _stock_forest_root_fit(
     angle = math.radians(heading)
     cosine, sine = math.cos(angle), math.sin(angle)
     minimum_anchor = float("-inf")
-    maximum_anchor = centre_height + EVERON_FOREST_ORIGIN_LIFT_METRES
+    maximum_anchor = centre_height + origin_lift
     minimum_residual, maximum_residual = 0.0, 0.0
     for local_x, local_y, local_z in roots:
         dx = cosine * local_x + sine * local_z
@@ -8165,6 +8177,8 @@ def generate_world_objects(
         str(getattr(spec, "forest_roadside_tree_model", "")).casefold(),
         *(str(model).casefold() for model in getattr(spec, "forest_roadside_tree_models", ())),
     }
+    if str(getattr(spec, "forest_tree_model", "")).casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold():
+        surface_forest_models.add(NOGOVA_PINE_FOREST_SECONDARY_MODEL.casefold())
     surface_forest_models.discard("")
     surface_compact_prefix = (str(getattr(spec, "name", "cwr_world")) + r"\f\c_").casefold()
     surface_rock_prefix = (str(getattr(spec, "name", "cwr_world")) + r"\i\rock_").casefold()
@@ -9265,6 +9279,10 @@ def generate_world_objects(
         active_forest_model == NOGOVA_LEAF_FOREST_BLOCK_MODEL.casefold()
         and not forest_polygon_models_disabled
     )
+    nogova_pine_stock_forest = (
+        active_forest_model == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold()
+        and not forest_polygon_models_disabled
+    )
     kolgujev_stock_forest = (
         forest_profile == "kolgujev"
         and active_forest_model == KOLGUJEV_FOREST_BLOCK_MODEL.casefold()
@@ -9440,6 +9458,44 @@ def generate_world_objects(
             0.0, float(getattr(spec, "forest_hillside_tree_maximum_relief", 2.5))
         )
         pending_hillside_trees: list[tuple[tuple[float, float, float, float], ...]] = []
+
+        def pine_fit(x: float, z: float, heading: float, roots, lift: float,
+                     burial_limit: float, plane_relief: float):
+            # Match the WRP matrix, and use the measured root footprint for
+            # forest/water/building mask checks, including partial cells.
+            angle = math.radians(heading)
+            c, sn = math.cos(angle), math.sin(angle)
+            for lx, _ly, lz in roots:
+                sx, sz = x + c * lx + sn * lz, z - sn * lx + c * lz
+                if not (0 <= sx < spec.world_size and 0 <= sz < spec.world_size
+                        and _forest_candidate_mask_ok(raster, spec.cells, spec.world_size, sx, sz)):
+                    return None
+            gx, gz = _local_terrain_gradient(elevations, spec.cells, spec.cell_size, x, z)
+            if math.hypot(gx, gz) > NOGOVA_PINE_FOREST_MAXIMUM_SHEAR:
+                return None
+            centre = _sample_elevation(elevations, spec.cells, spec.cell_size, x, z)
+            fit = _stock_forest_root_fit(
+                elevations, spec.cells, spec.cell_size, x, z, heading, roots,
+                centre_height=centre, gradient_x=gx, gradient_z=gz,
+                maximum_burial=burial_limit, maximum_plane_relief=plane_relief,
+                origin_lift=lift,
+            )
+            return (fit[0], fit[1], gx, gz) if fit is not None else None
+
+        def pine_triangle_fit(x: float, z: float, headings):
+            if everon_steep_model.casefold() != NOGOVA_PINE_FOREST_TRIANGLE_MODEL.casefold():
+                return None
+            # The actual trunk footprint is nearly 50 m, not the legacy
+            # generic 35 m triangle envelope. Use a conservative road guard.
+            if forest_block_intersects_road_corridors(road_corridors, x, z, block_size=max(50.0, spacing)):
+                return None
+            for h in headings:
+                fit = pine_fit(x, z, h, NOGOVA_PINE_TRIANGLE_ROOTS,
+                               NOGOVA_PINE_TRIANGLE_LIFT, everon_steep_maximum_burial,
+                               everon_steep_maximum_relief)
+                if fit is not None:
+                    return h, fit
+            return None
         total_primary_blocks = rows * columns
         primary_progress_stride = max(1, rows // 20)
         mask_scale = spec.cells / spec.world_size
@@ -9656,6 +9712,21 @@ def generate_world_objects(
                     continue
 
                 if forest_sample_count != len(samples):
+                    if nogova_pine_stock_forest and forest_count < forest_limit:
+                        fit = pine_triangle_fit(x, z, (0.0, 90.0, 180.0, 270.0))
+                        if fit is not None:
+                            triangle_heading, (anchor, burial, gx, gz) = fit
+                            emit(TerrainShearedWorldObject(
+                                next_id, everon_steep_model, x, anchor, z, triangle_heading,
+                                terrain_shear_x=gx, terrain_shear_z=gz,
+                            ))
+                            next_id += 1
+                            forest_count += 1
+                            forest_everon_steep_objects += 1
+                            forest_hillside_fallback_blocks += 1
+                            maximum_forest_burial = max(maximum_forest_burial, burial)
+                            mark_accepted_forest(x, z, spacing * 0.50)
+                        continue
                     if (
                         kolgujev_stock_forest
                         and forest_sample_count >= 2
@@ -9730,6 +9801,50 @@ def generate_world_objects(
                 # Reproduce that compact engine-native layout instead of replacing
                 # one forest cell with many individually grounded trees.
                 stock_pair_failed = False
+                if nogova_pine_stock_forest:
+                    # T1/T2 complement one another at a shared centre and
+                    # heading. Each has a different measured vertical pivot.
+                    # The original stock WRP offsets are not yet calibrated.
+                    if forest_count + 2 <= forest_limit and not forest_block_intersects_road_corridors(
+                        road_corridors, x, z, block_size=max(50.0, spacing)
+                    ):
+                        first = pine_fit(x, z, heading, NOGOVA_PINE_T1_ROOTS,
+                                         NOGOVA_PINE_T1_LIFT, block_maximum_burial,
+                                         maximum_allowed_relief)
+                        second = pine_fit(x, z, heading, NOGOVA_PINE_T2_ROOTS,
+                                          NOGOVA_PINE_T2_LIFT, block_maximum_burial,
+                                          maximum_allowed_relief)
+                        if first is not None and second is not None:
+                            for model, fit in ((NOGOVA_PINE_FOREST_BLOCK_MODEL, first),
+                                               (NOGOVA_PINE_FOREST_SECONDARY_MODEL, second)):
+                                anchor, burial, gx, gz = fit
+                                emit(TerrainShearedWorldObject(
+                                    next_id, model, x, anchor, z, heading,
+                                    terrain_shear_x=gx, terrain_shear_z=gz,
+                                ))
+                                next_id += 1
+                                forest_count += 1
+                                forest_block_objects += 1
+                                maximum_forest_burial = max(maximum_forest_burial, burial)
+                            mark_accepted_forest(x, z, spacing * 0.58)
+                            continue
+                    forest_slope_rejections += 1
+                    fit = pine_triangle_fit(x, z, tuple((heading + 90 * i) % 360 for i in range(4)))
+                    if fit is not None:
+                        triangle_heading, (anchor, burial, gx, gz) = fit
+                        emit(TerrainShearedWorldObject(
+                            next_id, everon_steep_model, x, anchor, z, triangle_heading,
+                            terrain_shear_x=gx, terrain_shear_z=gz,
+                        ))
+                        next_id += 1
+                        forest_count += 1
+                        forest_everon_steep_objects += 1
+                        forest_hillside_fallback_blocks += 1
+                        maximum_forest_burial = max(maximum_forest_burial, burial)
+                        mark_accepted_forest(x, z, spacing * 0.50)
+                        continue
+                    forest_everon_steep_rejections += 1
+                    stock_pair_failed = True
                 stock_pair_origin_lift = 0.0
                 stock_pair_maximum_shear = 0.0
                 if nogova_leaf_stock_pair:
@@ -9811,7 +9926,7 @@ def generate_world_objects(
                     # below for these rare unsafe cells.
                     replacements = (
                         ()
-                        if stock_pair_failed
+                        if stock_pair_failed and not (nogova_pine_stock_forest and forest_clusters_enabled)
                         else _forest_polygon_replacement_clusters(
                             elevations=elevations,
                             raster=raster,
