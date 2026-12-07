@@ -2523,7 +2523,7 @@ class WorldgenGui(tk.Tk):
         )
         keep_width = ttk.Checkbutton(
             road_models,
-            text="Keep donor road width (CWR-CE native .ways only)",
+            text="Keep donor road width (Open Poseidon only)",
             variable=self._var("native_way_donor_width", False, boolean=True),
         )
         keep_width.grid(row=7, column=0, columnspan=3, sticky="w", pady=(7, 1))

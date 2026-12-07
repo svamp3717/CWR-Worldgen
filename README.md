@@ -220,7 +220,9 @@ road geometry. The existing `cwa` and
 still need separate modeled geometry. See the
 [native road ways guide](docs/cwr-ce-osm-road-ways.md).
 Existing `--profile cwr-ce-ways` commands and saved GUI settings are still
-accepted and mapped to Open Poseidon.
+accepted and mapped to Open Poseidon. Open Poseidon uses direct WRP
+vegetation placements like CWA to work around floating proxy vegetation;
+ordinary CWR-CE retains compact vegetation carriers.
 
 ## Deterministic generation
 

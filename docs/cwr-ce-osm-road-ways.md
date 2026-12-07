@@ -5,6 +5,15 @@ The **Open Poseidon** game profile targets
 Use that engine branch (or a CWR-CE build containing the feature). Ordinary
 **cwa** and **cwr-ce** profiles are unchanged.
 
+## Vegetation compatibility
+
+Open Poseidon uses the same direct-WRP vegetation placement workaround as
+CWA 1.99 to avoid reported floating proxy bushes and clutter. Generated
+forest, undergrowth, ditch grass and rural vegetation carriers are expanded
+into individual world placements. This can increase WRP object counts, but
+does not change native .ways road export. Ordinary CWR-CE retains compact
+proxy carriers. Existing islands must be rebuilt to use the workaround.
+
 ## Selecting the profile
 
 In Worldgen's GUI, choose **Game profile > Open Poseidon** and build normally.

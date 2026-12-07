@@ -833,7 +833,7 @@ class ProceduralForestClusterLibrary:
         missing_source_models: list[str] = []
 
         # This clone path is retained only as a defensive fallback for callers
-        # that explicitly request legacy-safe carriers. Normal profile=cwa builds
+        # that explicitly request legacy-safe carriers. CWA and Open Poseidon builds
         # flatten generated vegetation into direct WRP objects before assets are
         # generated, while CWR-CE uses the stock proxy children unchanged.
         source_models_to_clone = (
