@@ -96,7 +96,7 @@ _HOUSE_STYLE_IDENTIFIER_TO_LABEL = {
 }
 NOGOVA_FOREST_BLOCK_MODEL = r"o\tree\les_nw_ctver_pruhozi_T1.p3d"
 NOGOVA_FOREST_STEEP_MODEL = r"o\tree\les_nw_trojuhelnik.p3d"
-NOGOVA_PINE_FOREST_BLOCK_MODEL = r"o\tree\les_nw_jehl_ctver_pruhozi.p3d"
+NOGOVA_PINE_FOREST_BLOCK_MODEL = r"o\tree\les_nw_jehl_T1.p3d"
 NOGOVA_PINE_FOREST_STEEP_MODEL = r"o\tree\les_nw_jehl_trojuhelnik.p3d"
 NOGOVA_LEAF_SINGLE_TREE_MODEL = r"o\tree\Javor01.p3d"
 NOGOVA_PINE_SINGLE_TREE_MODEL = r"o\tree\smrk_maly.p3d"

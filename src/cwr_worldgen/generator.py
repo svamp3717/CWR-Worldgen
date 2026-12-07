@@ -126,6 +126,8 @@ from .osm import (
     OSM_INDIVIDUAL_TREE_MODELS,
     NOGOVA_LEAF_INDIVIDUAL_TREE_MODELS,
     NOGOVA_PINE_INDIVIDUAL_TREE_MODELS,
+    NOGOVA_PINE_FOREST_BLOCK_MODEL,
+    NOGOVA_PINE_FOREST_SECONDARY_MODEL,
     KOLGUJEV_INDIVIDUAL_TREE_MODELS,
     MALDEN_INDIVIDUAL_TREE_MODELS,
     STOCK_STONE_MODELS,
@@ -992,9 +994,14 @@ def _validate_milestone3(
     forest_on_roads = [
         obj for obj in generated.objects
         if (
-            obj.model_path.casefold() == spec.forest_tree_model.casefold()
+            (obj.model_path.casefold() == spec.forest_tree_model.casefold()
+             or (spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold()
+                 and obj.model_path.casefold() == NOGOVA_PINE_FOREST_SECONDARY_MODEL.casefold()))
             and forest_block_intersects_road_corridors(
-                road_corridors, obj.x, obj.z, block_size=spec.forest_tree_spacing
+                road_corridors, obj.x, obj.z,
+                block_size=max(50.0, spec.forest_tree_spacing)
+                if spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold()
+                else spec.forest_tree_spacing
             )
         ) or (
             hillside_model
@@ -1006,7 +1013,11 @@ def _validate_milestone3(
             everon_steep_model
             and obj.model_path.casefold() == everon_steep_model
             and forest_block_intersects_road_corridors(
-                road_corridors, obj.x, obj.z, block_size=everon_steep_footprint
+                road_corridors, obj.x, obj.z, block_size=(
+                    max(50.0, spec.forest_tree_spacing)
+                    if spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold()
+                    else everon_steep_footprint
+                )
             )
         )
     ]
@@ -2591,6 +2602,8 @@ def _trusted_legacy_asset_paths(spec: PlayabilitySpec, milestone_number: int) ->
     if milestone_number >= 9:
         if str(getattr(spec, "forest_profile", "malden")).casefold() in {"everon", "kolgujev", "vietnam"}:
             trusted.add(canonical_asset_path(str(getattr(spec, "forest_everon_steep_model", ""))))
+        if canonical_asset_path(spec.forest_tree_model) == canonical_asset_path(NOGOVA_PINE_FOREST_BLOCK_MODEL):
+            trusted.add(canonical_asset_path(NOGOVA_PINE_FOREST_SECONDARY_MODEL))
         # Road-cut forest blocks use individually checked stock trees and bushes
         # in both the Everon and Malden profiles. Keep those original game assets
         # in the same trusted-legacy bucket as the primary forest model.
@@ -2901,9 +2914,14 @@ def _validate_milestone4(
     forest_on_roads = [
         obj for obj in generated.objects
         if (
-            obj.model_path.casefold() == spec.forest_tree_model.casefold()
+            (obj.model_path.casefold() == spec.forest_tree_model.casefold()
+             or (spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold()
+                 and obj.model_path.casefold() == NOGOVA_PINE_FOREST_SECONDARY_MODEL.casefold()))
             and forest_block_intersects_road_corridors(
-                road_corridors, obj.x, obj.z, block_size=spec.forest_tree_spacing
+                road_corridors, obj.x, obj.z,
+                block_size=max(50.0, spec.forest_tree_spacing)
+                if spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold()
+                else spec.forest_tree_spacing
             )
         ) or (
             hillside_model
@@ -2915,7 +2933,11 @@ def _validate_milestone4(
             everon_steep_model
             and obj.model_path.casefold() == everon_steep_model
             and forest_block_intersects_road_corridors(
-                road_corridors, obj.x, obj.z, block_size=everon_steep_footprint
+                road_corridors, obj.x, obj.z, block_size=(
+                    max(50.0, spec.forest_tree_spacing)
+                    if spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold()
+                    else everon_steep_footprint
+                )
             )
         )
     ]
@@ -3578,6 +3600,8 @@ def _placement_driven_surface_overlay(
             str(getattr(spec, "forest_roadside_tree_model", "")).casefold(),
             *(str(model).casefold() for model in getattr(spec, "forest_roadside_tree_models", ())),
         }
+        if spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold():
+            forest_models.add(NOGOVA_PINE_FOREST_SECONDARY_MODEL.casefold())
         forest_models.discard("")
         compact_prefix = (spec.name + r"\f\c_").casefold()
         rock_prefix = (spec.name + r"\i\rock_").casefold()
@@ -3783,10 +3807,9 @@ def _load_nonroad_objects(
         "starting_object_id": starting_object_id,
         "spec": _spec_fields(spec, _PLACEMENT_CACHE_FIELDS),
     }
-    # Everon uses the same stock Data3D T1 pivot as Kolgujev. The previous
-    # cache stored forest blocks at ground Y, burying their proxy trunks.
-    # Invalidate cached nonroad positions when correcting those stock pivots.
-    key = cache_key("nonroad-object-placement-v99-everon-stock-forest-pivots", payload)
+    # Stock Everon squares and triangles now fit measured P3D root samples.
+    # Old nominal-footprint placements must not bypass this grounding pass.
+    key = cache_key("nonroad-object-placement-v104-resistance-pine-pair", payload)
     path = cache_dir / "placements" / f"{key}.pickle" if cache_dir is not None else None
 
     def produce():
