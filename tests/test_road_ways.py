@@ -85,9 +85,13 @@ def test_ways_skip_bridge_and_tunnel_and_clip_to_terrain(tmp_path):
 
 def test_native_ways_profile_is_opt_in_and_validated():
     validate_world_identity(
+        name="test_world", display_name="Test World", profile="open-poseidon",
+    )
+    assert is_osm_ways_profile("open-poseidon")
+    assert is_osm_ways_profile("cwr-ce-ways")
+    validate_world_identity(
         name="test_world", display_name="Test World", profile="cwr-ce-ways",
     )
-    assert is_osm_ways_profile("cwr-ce-ways")
     assert not is_osm_ways_profile("cwr-ce")
     assert not is_osm_ways_profile("cwa")
     with pytest.raises(ValueError, match="profile"):
@@ -1782,3 +1786,47 @@ def test_paved_priority_windows_scale_with_effective_width():
     assert all(0 < start < 10 < stop < 120
                for start, stop, _, _ in near_endpoint)
     assert any(stop - 10 > 32 for start, stop, _, _ in near_endpoint)
+
+
+@pytest.mark.parametrize("profile", ["cwa", "open-poseidon", "cwr-ce-ways", "Open Poseidon", "cwr-ce"])
+def test_open_poseidon_flattens_vegetation_carriers_like_cwa(profile):
+    from types import SimpleNamespace
+    from cwr_worldgen.generator import _expand_cwa_generated_vegetation
+    from cwr_worldgen.model import WorldObject
+    from cwr_worldgen.osm import ObjectGenerationResult
+    from cwr_worldgen.procedural_forests import (
+        cluster_model_path, generated_cluster_variant,
+    )
+
+    world = "test_world"
+    model = cluster_model_path(world, "border_thicket", 0.15)
+    variant, grade = generated_cluster_variant(world, model)
+    carrier = WorldObject(7, model, 100.0, 20.0, 200.0, 90.0)
+    original = ObjectGenerationResult(
+        objects=(carrier,), road_objects=0, building_objects=0, forest_objects=0,
+        road_objects_truncated=False, building_objects_truncated=False,
+        forest_objects_truncated=False, forest_border_objects=1,
+        model_usage=((model, 1),),
+    )
+    result = _expand_cwa_generated_vegetation(
+        original, SimpleNamespace(name=world, profile=profile),
+    )
+    if profile == "cwr-ce":
+        assert result is original
+        return
+    assert len(result.objects) == len(variant.proxy_layout)
+    assert result.forest_border_objects == len(result.objects)
+    assert model not in dict(result.model_usage)
+    assert result.vegetation_audit_cluster_bush_proxies == 0
+    for index, (obj, child) in enumerate(zip(result.objects, variant.proxy_layout)):
+        child_model, local_x, local_z, _, heading = child
+        assert obj.object_id == 7 + index
+        assert obj.model_path == child_model
+        assert obj.x == pytest.approx(100.0 + local_z)
+        assert obj.z == pytest.approx(200.0 - local_x)
+        assert obj.y == pytest.approx(
+            20.0 + grade * (local_x if variant.slope_axis == "width" else local_z)
+        )
+        assert obj.heading_degrees == pytest.approx((90.0 + heading) % 360.0)
+    if profile != "cwa":
+        assert is_osm_ways_profile(profile)

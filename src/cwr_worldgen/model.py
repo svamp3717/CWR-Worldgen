@@ -32,6 +32,23 @@ def _ascii_wire(value: str, maximum: int, label: str) -> bytes:
     return encoded
 
 
+OPEN_POSEIDON_PROFILE = "open-poseidon"
+OPEN_POSEIDON_LABEL = "Open Poseidon"
+GAME_PROFILES = ("cwa", "cwr-ce", OPEN_POSEIDON_PROFILE)
+
+
+def normalize_game_profile(profile: str) -> str:
+    """Map old native-ways settings and the GUI label to the canonical ID."""
+    if profile in ("cwr-ce-ways", OPEN_POSEIDON_LABEL):
+        return OPEN_POSEIDON_PROFILE
+    return profile
+
+
+def game_profile_label(profile: str) -> str:
+    profile = normalize_game_profile(profile)
+    return OPEN_POSEIDON_LABEL if profile == OPEN_POSEIDON_PROFILE else profile
+
+
 def validate_world_identity(*, name: str, display_name: str, profile: str) -> None:
     """Validate identifiers before any source or geometry work begins."""
     if not _WORLD_NAME.fullmatch(name):
@@ -39,8 +56,8 @@ def validate_world_identity(*, name: str, display_name: str, profile: str) -> No
             "world name must be 3-20 lowercase ASCII letters, digits, or underscores, "
             "starting with a letter"
         )
-    if profile not in {"cwa", "cwr-ce", "cwr-ce-ways"}:
-        raise ValueError("profile must be 'cwa', 'cwr-ce', or 'cwr-ce-ways'")
+    if normalize_game_profile(profile) not in GAME_PROFILES:
+        raise ValueError("profile must be 'cwa', 'cwr-ce', or 'open-poseidon'")
     try:
         display_name.encode("ascii")
     except UnicodeEncodeError as exc:

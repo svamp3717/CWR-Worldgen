@@ -3850,14 +3850,16 @@ def _expand_cwa_generated_vegetation(
     nonroads: ObjectGenerationResult,
     spec: object,
 ) -> ObjectGenerationResult:
-    """Flatten generated vegetation carriers into direct WRP objects for CWA 1.99.
+    """Flatten generated vegetation carriers for CWA and Open Poseidon.
 
     Original CWA performs land clipping inside proxy children using each child's
     parent-local Object::Transform(), so terrain samples come from the wrong map
-    coordinates. Direct WRP vegetation receives a true world transform and uses
-    the stock 1.99 path correctly. CWR-CE keeps the compact proxy carriers.
+    coordinates. Open Poseidon also exhibits floating vegetation; use the same
+    conservative direct-WRP placement workaround until its proxy grounding is
+    verified. Ordinary CWR-CE keeps the compact proxy carriers.
     """
-    if str(getattr(spec, "profile", "cwa")).casefold() != "cwa":
+    profile = str(getattr(spec, "profile", "cwa"))
+    if profile.casefold() != "cwa" and not is_osm_ways_profile(profile):
         return nonroads
 
     world_name = str(getattr(spec, "name", ""))
@@ -3892,7 +3894,7 @@ def _expand_cwa_generated_vegetation(
         if parsed is None:
             if is_generated_cluster_model(world_name, obj.model_path):
                 raise ValueError(
-                    "cannot flatten generated CWA vegetation carrier "
+                    "cannot flatten generated vegetation carrier "
                     f"{obj.model_path!r}; its variant/grade name is invalid"
                 )
             expanded.append(obj)
@@ -3966,7 +3968,7 @@ def _expand_cwa_generated_vegetation(
             sorted(usage.items(), key=lambda item: item[0].casefold())
         ),
         # These fields count runtime proxy children. They are direct WRP objects
-        # after flattening, so there are no generated vegetation proxies in CWA.
+        # after flattening, so there are no generated vegetation proxies.
         "forest_cluster_objects": 0,
         "vegetation_audit_tree_objects": (
             nonroads.vegetation_audit_tree_objects + expanded_tree_children

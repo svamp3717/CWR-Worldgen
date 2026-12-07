@@ -22,6 +22,7 @@ from typing import Callable
 import numpy as np
 
 from .roads import is_road_model
+from .native_ways import load_native_ways
 from .object_layers import is_forest_model
 from .model_classification import ModelCategory
 
@@ -74,6 +75,7 @@ class IslandDocument:
         read_only: bool = False,
     ) -> None:
         self.path = Path(path).resolve()
+        self.native_ways = load_native_ways(self.path)
         # PBO worlds are intrinsically read-only. The UI may additionally
         # lock a loose WRP, but must never unlock an archived source.
         self._read_only_forced = bool(read_only)
@@ -610,6 +612,9 @@ class IslandDocument:
             raise ValueError("the source map is read-only; use a different output filename")
         destination.parent.mkdir(parents=True, exist_ok=True)
         tmp_name: str | None = None
+        sidecar = destination.with_suffix(".ways")
+        created_sidecar = False
+        committed = False
         try:
             with tempfile.NamedTemporaryFile(
                 "w+b", dir=destination.parent, prefix="." + destination.name + ".",
@@ -660,10 +665,20 @@ class IslandDocument:
                     target.truncate()
                 target.flush()
                 os.fsync(target.fileno())
+            if self.native_ways is not None:
+                # Never overwrite an existing road network (including the source).
+                with sidecar.open("xb") as stream:
+                    created_sidecar = True
+                    stream.write(self.native_ways.payload)
+                    stream.flush()
+                    os.fsync(stream.fileno())
             os.replace(tmp_name, destination)
             tmp_name = None
+            committed = True
             return destination
         finally:
+            if created_sidecar and not committed:
+                sidecar.unlink(missing_ok=True)
             if tmp_name is not None:
                 try:
                     os.unlink(tmp_name)

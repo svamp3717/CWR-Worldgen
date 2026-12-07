@@ -31,7 +31,10 @@ from .house_style_catalogue import (
 )
 from .location_example import parse_opentopomap_link, square_bbox
 from .map_picker import AreaSelectionPlan, OsmAreaPicker, zoom_for_bbox
-from .model import DEFAULT_MAX_BUILDINGS, DEFAULT_MAX_FOREST_OBJECTS, DEFAULT_MAX_ROAD_OBJECTS, validate_world_identity
+from .model import (
+    DEFAULT_MAX_BUILDINGS, DEFAULT_MAX_FOREST_OBJECTS, DEFAULT_MAX_ROAD_OBJECTS,
+    GAME_PROFILES, game_profile_label, normalize_game_profile, validate_world_identity,
+)
 
 APP_TITLE = f"CWR Worldgen {__version__}"
 PROFILE_VERSION = 3
@@ -490,10 +493,9 @@ def defaults_with_recent_source(
         result["native_way_donor_width"] = state["native_way_donor_width"]
     # Game profile is a GUI preference, not the saved-profile file itself.
     # Reject invalid/stale values rather than passing them into builds.
-    if isinstance(state.get("profile"), str) and state["profile"] in {
-        "cwa", "cwr-ce", "cwr-ce-ways",
-    }:
-        result["profile"] = state["profile"]
+    saved_profile = state.get("profile")
+    if isinstance(saved_profile, str) and normalize_game_profile(saved_profile) in GAME_PROFILES:
+        result["profile"] = game_profile_label(saved_profile)
     if isinstance(state.get("world_seed"), str):
         result["world_seed"] = state["world_seed"]
     deploy_text = str(state.get("last_deploy_mod_dir", "")).strip()
@@ -659,6 +661,7 @@ def write_gui_osm_asset_mapping(path: Path, values: Mapping[str, object]) -> Pat
 def build_milestone9_command(values: dict[str, object], python: str | None = None) -> list[str]:
     """Build the CLI argv used by the GUI. Kept GUI-free for tests."""
     values = resolve_gui_appearance_values(values)
+    values["profile"] = normalize_game_profile(str(values.get("profile", "cwa")))
     required = ("source_dir", "output", "name", "display_name")
     missing = [key for key in required if not str(values.get(key, "")).strip()]
     if missing:
@@ -1390,8 +1393,8 @@ class WorldgenGui(tk.Tk):
         variable = self.vars.get("profile")
         if variable is None:
             return
-        profile = str(variable.get())
-        if profile not in {"cwa", "cwr-ce", "cwr-ce-ways"}:
+        profile = normalize_game_profile(str(variable.get()))
+        if profile not in GAME_PROFILES:
             return
         try:
             update_gui_state(self.state_path, {"profile": profile})
@@ -1812,7 +1815,7 @@ class WorldgenGui(tk.Tk):
             wraplength=700,
         ).grid(row=5, column=1, columnspan=2, sticky="w", pady=(0, 8))
         ttk.Label(world, text="Game profile").grid(row=6, column=0, sticky="w", padx=(0, 10), pady=4)
-        ttk.Combobox(world, textvariable=self._var("profile"), values=("cwa", "cwr-ce", "cwr-ce-ways"), state="readonly", width=18).grid(row=6, column=1, sticky="w", pady=4)
+        ttk.Combobox(world, textvariable=self._var("profile"), values=tuple(map(game_profile_label, GAME_PROFILES)), state="readonly", width=18).grid(row=6, column=1, sticky="w", pady=4)
         ttk.Button(world, text="Suggest names from display name", command=self._suggest_names).grid(row=7, column=1, sticky="w", pady=(10, 0))
         ttk.Label(
             world,
@@ -2520,7 +2523,7 @@ class WorldgenGui(tk.Tk):
         )
         keep_width = ttk.Checkbutton(
             road_models,
-            text="Keep donor road width (CWR-CE native .ways only)",
+            text="Keep donor road width (Open Poseidon only)",
             variable=self._var("native_way_donor_width", False, boolean=True),
         )
         keep_width.grid(row=7, column=0, columnspan=3, sticky="w", pady=(7, 1))
@@ -3851,9 +3854,12 @@ class WorldgenGui(tk.Tk):
             subprocess.Popen(["xdg-open", str(path)])
 
     def _profile_document(self) -> dict[str, object]:
+        values = {name: var.get() for name, var in self.vars.items()}
+        if "profile" in values:
+            values["profile"] = normalize_game_profile(str(values["profile"]))
         return {
             "profile_version": PROFILE_VERSION,
-            "values": {name: var.get() for name, var in self.vars.items()},
+            "values": values,
             "asset_roots": list(self.asset_roots),
         }
 
@@ -3876,6 +3882,8 @@ class WorldgenGui(tk.Tk):
                 raise ValueError("Profile values are invalid")
             for key, value in values.items():
                 if key in self.vars:
+                    if key == "profile":
+                        value = game_profile_label(str(value))
                     self.vars[key].set(value)
             loaded_house_style = values.get("house_style_preset")
             if loaded_house_style is not None:

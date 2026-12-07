@@ -202,10 +202,10 @@ This does not change post-build cleanup behavior.
 
 Buildings and other objects are checked against the final road layout so that generated scenery does not simply occupy the same physical space because two datasets happened to disagree.
 
-### CWR-CE native OSM road ways (opt-in)
+### Open Poseidon (native OSM road ways, opt-in)
 
-Select **Game profile: cwr-ce-ways** in the GUI or pass
-`--profile cwr-ce-ways` to the CLI when targeting
+Select **Game profile: Open Poseidon** in the GUI or pass
+`--profile open-poseidon` to the CLI when targeting
 [CWR-CE's isolated OSM-style road ways feature branch](https://github.com/svamp3717/CWR-CE/tree/feature/osm-style-road-ways-isolated).
 Worldgen writes a `<world>.ways` sidecar beside the WRP and packages it into
 the world PBO. Compatible road ways are merged into longer chains and rural
@@ -219,6 +219,10 @@ road geometry. The existing `cwa` and
 `cwr-ce` profiles retain their original behavior. Bridges and tunnels
 still need separate modeled geometry. See the
 [native road ways guide](docs/cwr-ce-osm-road-ways.md).
+Existing `--profile cwr-ce-ways` commands and saved GUI settings are still
+accepted and mapped to Open Poseidon. Open Poseidon uses direct WRP
+vegetation placements like CWA to work around floating proxy vegetation;
+ordinary CWR-CE retains compact vegetation carriers.
 
 ## Deterministic generation
 
@@ -243,4 +247,4 @@ The final build produces the files required for an OFP/CWA island, including the
 
 CWR Worldgen can package the finished world into a PBO and place it into the selected mod folder, reducing the process from real-world source data to a playable island to a largely automated workflow.
 
-The project is intended for both **Cold War Assault 1.99** compatibility and the **CWR-CE** remastered engine, with runtime-specific behavior handled by the selected game profile.
+The project targets **Cold War Assault 1.99**, the **CWR-CE** remastered engine, and **Open Poseidon** with native OSM road ways, with runtime-specific behavior handled by the selected game profile.
