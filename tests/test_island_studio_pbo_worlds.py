@@ -473,3 +473,68 @@ def test_unsupported_wrp_magic_does_not_unlink_an_open_file(
     with pytest.raises(ValueError, match="Unsupported WRP format.*BAD!"):
         archive.open_world(r"binarized\island.wrp")
     assert not temp_path.exists()
+
+
+_NATIVE_WAYS = (
+    b"# native roads\n"
+    b"way 1 6.5 donor=o\\road\\sil25.p3d 1 2 3\n"
+    b"way 2 4 o\\road\\sil_new.paa 2 4\n"
+    b"node 1 0 100\nnode 2 100 100\nnode 3 200 200\nnode 4 100 0\n"
+)
+
+
+def test_native_ways_geometry_and_validation():
+    from cwr_island_studio.native_ways import parse_native_ways
+
+    native = parse_native_ways(_NATIVE_WAYS)
+    first, second = native.ways
+    assert first.width == 6.5
+    assert first.surface == r"donor=o\road\sil25.p3d"
+    assert first.points == ((0, 100), (100, 100), (200, 200))
+    assert first.node_ids[1] == second.node_ids[0]
+    assert list(native.visible(40, 90, 60, 110)) == [first]
+    assert not list(native.visible(300, 300, 400, 400))
+    for payload in (
+        b"node 1 nan 0\n",
+        b"node 1 0 0\nnode 1 1 1\n",
+        b"node 1 0 0\nway 1 6 road.paa 1 2\n",
+        b"node 1 0 0\nway 1 -2 road.paa 1 1\n",
+        b"node 1 0 0\nway 1 6 road.paa 1\n",
+    ):
+        with pytest.raises(ValueError, match="Native .ways"):
+            parse_native_ways(payload)
+
+
+def test_loose_native_ways_preserved_on_export(tmp_path: Path):
+    source = tmp_path / "island.wrp"
+    source.write_bytes(wrp())
+    source.with_suffix(".ways").write_bytes(_NATIVE_WAYS)
+    dest = tmp_path / "edited.wrp"
+    with IslandDocument(source) as document:
+        assert len(document.native_ways.ways) == 2
+        document.export(dest)
+        assert dest.with_suffix(".ways").read_bytes() == _NATIVE_WAYS
+        with pytest.raises(FileExistsError):
+            document.export(dest)
+    assert source.with_suffix(".ways").read_bytes() == _NATIVE_WAYS
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_archive_native_ways_matches_selected_world(tmp_path: Path, compressed: bool):
+    filename = tmp_path / "roads.pbo"
+    make_pbo(filename, (
+        ("maps\\island.wrp", wrp(), False),
+        ("maps\\ISLAND.WAYS", _NATIVE_WAYS, compressed),
+        ("other\\island.ways", b"not the selected world", False),
+        ("maps\\legacy.wrp", wrp(), False),
+    ), prefix="cwrworld")
+    original = filename.read_bytes()
+    with PboWorldArchive(filename) as archive:
+        with archive.open_world(r"cwrworld\maps\island.wrp") as document:
+            assert document.read_only
+            assert len(document.native_ways.ways) == 2
+            assert document.native_ways.payload == _NATIVE_WAYS
+    with PboWorldArchive(filename) as archive:
+        with archive.open_world(r"cwrworld\maps\legacy.wrp") as document:
+            assert document.native_ways is None
+    assert filename.read_bytes() == original

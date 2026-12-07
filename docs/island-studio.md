@@ -174,6 +174,23 @@ road models remain dots. No object positions or saved WRP bytes are altered.
 Modern Arma ODOL versions and assets available only in unselected archives
 are not decoded.
 
+## Native CWR-CE OSM ways
+
+Island Studio automatically discovers a matching `<world>.ways` alongside a
+loose `<world>.wrp`, or in the same directory inside a selected PBO/IFA
+(including compressed archives). Native ways appear in **Show roads as lines**
+and **Road preview**, using their local X/Z coordinates and road widths. Shared
+node references and bends are retained; both texture-backed and donor-backed
+ways are shown as orange road geometry, without requiring the donor P3D.
+
+Native ways are inspection-only: the existing Draw road line and Erase road
+tools still operate exclusively on legacy WRP road objects. Saving an edited
+loose WRP copies the original native road sidecar to the matching output name
+without rewriting its contents. Choose an output name with no existing .ways
+file; existing road networks are never overwritten. Invalid sidecars cause a
+clear load error rather than silently displaying incomplete roads. Archived
+worlds remain read-only.
+
 ## Roads as a separate editing layer
 
 Road pieces are WRP **world objects**, not ground texture colours. Enable

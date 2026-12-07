@@ -21,6 +21,7 @@ from typing import BinaryIO
 import zstandard as zstd
 
 from .world_metadata import WorldMetadata, parse_world_config
+from .native_ways import MAX_WAYS_BYTES, NativeWays, parse_native_ways
 from .pbo_textures import (
     TextureMember, _LZSS, _ZSTD_MAGIC, _scan,
 )
@@ -53,7 +54,7 @@ def _archive_directory(
                 progress(f"Reusing WRP directory for {path.name}…")
                 return dict(cached)
     found = _scan(
-        path, stem, extensions=(".wrp", ".cpp", ".bin"),
+        path, stem, extensions=(".wrp", ".cpp", ".bin", ".ways"),
         cancel_event=cancel_event,
         on_progress=lambda count: progress(
             f"Indexing WRP entries in {path.name}: "
@@ -200,6 +201,11 @@ class PboWorldArchive:
                 if name.replace("/", "\\").casefold().split("\\")[-1]
                 in ("config.cpp", "config.bin")
             }
+            self._ways = {
+                name.replace("/", "\\").casefold(): value
+                for name, value in all_members.items()
+                if name.casefold().endswith(".ways")
+            }
             self.members: dict[str, TextureMember] = {
                 name: value for name, value in all_members.items()
                 if name.casefold().endswith(".wrp")
@@ -253,6 +259,29 @@ class PboWorldArchive:
             )
         return destination
 
+    def native_ways(self, member_name: str) -> NativeWays | None:
+        """Read only the same-directory, same-stem road network."""
+        key = member_name.replace("/", "\\").casefold()[:-4] + ".ways"
+        member = self._ways.get(key)
+        if member is None:
+            return None
+        self._check_cancel()
+        expected = member.original_size if member.packing == _LZSS else member.stored_size
+        if not 0 <= expected <= MAX_WAYS_BYTES:
+            raise ValueError("Native .ways member exceeds the supported size limit")
+        with member.path.open("rb") as source:
+            source.seek(member.offset)
+            target = io.BytesIO()
+            if member.packing == _LZSS:
+                with _LimitedReader(source, member.stored_size) as limited:
+                    _decode_lzss_world(limited, target, expected, self._cancel_event)
+            elif member.packing == 0:
+                _copy_exact(source, target, expected, self._cancel_event)
+            else:
+                raise ValueError("Unsupported native .ways member packing")
+        self._check_cancel()
+        return parse_native_ways(target.getvalue())
+
     def world_metadata(self, member_name: str) -> WorldMetadata:
         """Read matching config.cpp from the same PBO, if present."""
         name = Path(member_name.replace("\\", "/")).stem
@@ -303,6 +332,7 @@ class PboWorldArchive:
             with filename.open("rb") as reader:
                 magic = reader.read(4)
             metadata = self.world_metadata(member_name)
+            native_ways = self.native_ways(member_name)
             grid = (
                 metadata.land_grid
                 if auto_grid and magic == b"4WVR" and metadata.land_grid is not None
@@ -313,6 +343,7 @@ class PboWorldArchive:
                 read_only=True, cancel_event=self._cancel_event,
                 cwa_runtime_scale=cwa_runtime_scale,
             )
+            document.native_ways = native_ways
             document.map_locations = metadata.locations
             document.grid_source = (
                 metadata.source

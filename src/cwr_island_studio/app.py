@@ -1490,6 +1490,17 @@ class IslandStudio:
                         left, bottom, right, top, limit=2600,
                     ))
             if self.show_roads.get() or view == "Road preview":
+                native = getattr(self.document, "native_ways", None)
+                if native is not None:
+                    # Native networks are independent of WRP model placements.
+                    # Use the same north-up projection as legacy road objects.
+                    for way in native.visible(left, bottom, right, top):
+                        screen = tuple(self._to_screen(*point) for point in way.points)
+                        self.canvas.create_line(
+                            *(v for point in screen for v in point),
+                            fill="#ed974a", width=max(1.0, way.width * self.zoom),
+                            capstyle="round", joinstyle="round",
+                        )
                 for obj in self.document.visible_objects(
                     left, bottom, right, top, limit=3200, roads_only=True,
                 ):

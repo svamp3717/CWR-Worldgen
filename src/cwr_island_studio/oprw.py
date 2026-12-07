@@ -111,6 +111,8 @@ class OprwIslandDocument(IslandDocument):
         cancel_event: threading.Event | None = None,
     ) -> None:
         self.path = Path(path).resolve()
+        from .native_ways import load_native_ways
+        self.native_ways = load_native_ways(self.path)
         if not (math.isfinite(cell_size) and cell_size > 0):
             raise ValueError("cell size must be positive and finite")
         if not (math.isfinite(height_scale) and height_scale > 0):
