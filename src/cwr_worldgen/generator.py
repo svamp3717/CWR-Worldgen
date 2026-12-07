@@ -91,6 +91,7 @@ from .terrain import (
     material_counts,
     material_colour_for_profile,
 )
+from .road_ways import STOCK_WAY_TEXTURES, is_osm_ways_profile, write_osm_road_ways
 from .wrp import inspect_rvw4, quantize_elevations, quantize_height, write_rvw4
 from .forest_ground_blends import apply_stock_forest_border_blends
 from .everon_water_blends import apply_everon_water_borders, is_everon_water_blend_path
@@ -125,6 +126,8 @@ from .osm import (
     OSM_INDIVIDUAL_TREE_MODELS,
     NOGOVA_LEAF_INDIVIDUAL_TREE_MODELS,
     NOGOVA_PINE_INDIVIDUAL_TREE_MODELS,
+    NOGOVA_PINE_FOREST_BLOCK_MODEL,
+    NOGOVA_PINE_FOREST_SECONDARY_MODEL,
     KOLGUJEV_INDIVIDUAL_TREE_MODELS,
     MALDEN_INDIVIDUAL_TREE_MODELS,
     STOCK_STONE_MODELS,
@@ -861,6 +864,10 @@ def _validate_milestone3(
 ) -> list[str]:
     checks: list[tuple[str, bool, str]] = []
     summary = inspect_rvw4(result.wrp_path, height_scale=spec.height_scale)
+    expected_objects = (
+        generated.objects[generated.road_objects:]
+        if is_osm_ways_profile(spec.profile) else generated.objects
+    )
     expected_texture_paths = {spec.dummy_texture_path} | {
         spec.terrain_texture_path(material.code) for material in OSM_MATERIALS
     }
@@ -939,8 +946,8 @@ def _validate_milestone3(
     ))
     checks.append((
         "WRP object count matches generated geography",
-        summary.object_count == len(generated.objects),
-        f"wrp={summary.object_count}, generated={len(generated.objects)}",
+        summary.object_count == len(expected_objects),
+        f"wrp={summary.object_count}, generated={len(expected_objects)}",
     ))
     checks.append((
         "Static object IDs are unique and deterministic",
@@ -949,7 +956,7 @@ def _validate_milestone3(
     ))
     checks.append((
         "WRP object stream preserves generated priority ordering",
-        summary.object_models == tuple(obj.model_path for obj in generated.objects),
+        summary.object_models == tuple(obj.model_path for obj in expected_objects),
         "roads -> forests/trees -> rural vegetation -> buildings -> infrastructure -> semantic sites",
     ))
     checks.append((
@@ -987,9 +994,14 @@ def _validate_milestone3(
     forest_on_roads = [
         obj for obj in generated.objects
         if (
-            obj.model_path.casefold() == spec.forest_tree_model.casefold()
+            (obj.model_path.casefold() == spec.forest_tree_model.casefold()
+             or (spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold()
+                 and obj.model_path.casefold() == NOGOVA_PINE_FOREST_SECONDARY_MODEL.casefold()))
             and forest_block_intersects_road_corridors(
-                road_corridors, obj.x, obj.z, block_size=spec.forest_tree_spacing
+                road_corridors, obj.x, obj.z,
+                block_size=max(50.0, spec.forest_tree_spacing)
+                if spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold()
+                else spec.forest_tree_spacing
             )
         ) or (
             hillside_model
@@ -1001,7 +1013,11 @@ def _validate_milestone3(
             everon_steep_model
             and obj.model_path.casefold() == everon_steep_model
             and forest_block_intersects_road_corridors(
-                road_corridors, obj.x, obj.z, block_size=everon_steep_footprint
+                road_corridors, obj.x, obj.z, block_size=(
+                    max(50.0, spec.forest_tree_spacing)
+                    if spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold()
+                    else everon_steep_footprint
+                )
             )
         )
     ]
@@ -1299,6 +1315,13 @@ def build_milestone3(output_dir: Path, spec: OsmSpec, *, clean: bool = True) -> 
     for path, material in zip(material_texture_paths, OSM_MATERIALS):
         write_solid_dxt1_paa(path, colour=material.colour)
     write_solid_dxt1_paa(dummy_texture_path, colour=(255, 0, 255))
+    milestone3_bridge_covers: tuple[WorldObject, ...] = ()
+    if is_osm_ways_profile(spec.profile):
+        from .bridge_way_surface import bridge_road_surface_covers
+        milestone3_bridge_covers = bridge_road_surface_covers(
+            generated.objects[generated.road_objects:],
+            elevations, spec, starting_id=len(generated.objects) + 1,
+        )
     write_rvw4(
         wrp_path,
         spec.cells,
@@ -1306,9 +1329,37 @@ def build_milestone3(output_dir: Path, spec: OsmSpec, *, clean: bool = True) -> 
         elevations,
         wrp_texture_indices,
         texture_table_paths,
-        generated.objects,
+        (*generated.objects[generated.road_objects:], *milestone3_bridge_covers)
+        if is_osm_ways_profile(spec.profile) else generated.objects,
         height_scale=spec.height_scale,
+        renumber_object_ids=is_osm_ways_profile(spec.profile),
     )
+
+    ways_path = source_dir / f"{spec.name}.ways"
+    ways_report: dict[str, object] = {"enabled": False}
+    if is_osm_ways_profile(spec.profile):
+        if spec.native_way_donor_width:
+            raise ValueError(
+                "Keep donor road width requires milestone4+ with P3D Asset roots; "
+                "milestone3 does not inspect road donor models"
+            )
+        ways_report = {
+            "enabled": True,
+            **write_osm_road_ways(
+                ways_path, dataset, projection,
+                include_minor_roads=spec.include_minor_roads,
+                surface_textures=STOCK_WAY_TEXTURES,
+                bridge_objects=tuple(
+                    obj for obj in generated.objects[generated.road_objects:]
+                    if obj.model_path.replace("/", chr(92)).casefold()
+                    == r"o\hous\most_stred30.p3d"
+                ),
+            ),
+            "buried_bridge_road_covers": len(milestone3_bridge_covers),
+            "omitted_legacy_road_objects": generated.road_objects,
+        }
+    else:
+        ways_path.unlink(missing_ok=True)
 
     config_text = render_config(spec, milestone=3)
     validate_cwa_config(config_text)
@@ -1391,6 +1442,7 @@ def build_milestone3(output_dir: Path, spec: OsmSpec, *, clean: bool = True) -> 
         "generator": GENERATOR_VERSION,
         "world": spec_manifest,
         "height_scale": spec.height_scale,
+        "road_ways": ways_report,
         "heightmap": {
             "source_width": loaded.source_width,
             "source_height": loaded.source_height,
@@ -1443,8 +1495,11 @@ def build_milestone3(output_dir: Path, spec: OsmSpec, *, clean: bool = True) -> 
         ],
         "spawn": asdict(spawn),
         "objects": {
-            "total": len(generated.objects),
-            "roads": generated.road_objects,
+            "total": len(generated.objects) - (
+                generated.road_objects if is_osm_ways_profile(spec.profile) else 0
+            ),
+            "roads": 0 if is_osm_ways_profile(spec.profile) else generated.road_objects,
+            "legacy_road_objects_fitted_for_terrain": generated.road_objects,
             "buildings": generated.building_objects,
             "forest": generated.forest_objects,
             "forest_road_rejections": generated.forest_road_rejections,
@@ -2343,6 +2398,30 @@ def _modded_road_variant_availability(
     return result
 
 
+def _native_way_donor_width(record: object, surface: str) -> float:
+    """Read the effective roadway width from the selected P3D's connectors.
+
+    If the model has no explicit connector span, fall back to its measured
+    visible width. Never use the arbitrary OSM width when strict donor-width
+    mode is selected.
+    """
+    try:
+        donor_bytes = read_asset_record_bytes(record)
+        geometry = inspect_visual_model_dimensions(donor_bytes)
+        width = float(
+            geometry.connector_width_metres
+            if geometry.connector_width_metres is not None
+            else geometry.width_metres
+        )
+    except (OSError, ValueError, ProxyCloneError, FileNotFoundError, TypeError) as exc:
+        raise ValueError(
+            f"Could not measure {surface} native-way P3D donor width: {exc}"
+        ) from exc
+    if not math.isfinite(width) or not 0.5 <= width <= 50.0:
+        raise ValueError(f"Invalid {surface} native-way P3D donor width: {width!r}")
+    return width
+
+
 def _modded_road_model_dimensions(
     spec: PlayabilitySpec,
     effective_donors: dict[str, str] | None = None,
@@ -2523,6 +2602,8 @@ def _trusted_legacy_asset_paths(spec: PlayabilitySpec, milestone_number: int) ->
     if milestone_number >= 9:
         if str(getattr(spec, "forest_profile", "malden")).casefold() in {"everon", "kolgujev", "vietnam"}:
             trusted.add(canonical_asset_path(str(getattr(spec, "forest_everon_steep_model", ""))))
+        if canonical_asset_path(spec.forest_tree_model) == canonical_asset_path(NOGOVA_PINE_FOREST_BLOCK_MODEL):
+            trusted.add(canonical_asset_path(NOGOVA_PINE_FOREST_SECONDARY_MODEL))
         # Road-cut forest blocks use individually checked stock trees and bushes
         # in both the Everon and Malden profiles. Keep those original game assets
         # in the same trusted-legacy bucket as the primary forest model.
@@ -2629,6 +2710,12 @@ def _validate_milestone4(
 ) -> list[str]:
     checks: list[tuple[str, bool, str]] = []
     summary = inspect_rvw4(result.wrp_path, height_scale=spec.height_scale)
+    # The native ways profile fits legacy roads for grading but omits them
+    # from the WRP object stream.
+    expected_objects = (
+        generated.objects[len(road_fit.objects):]
+        if is_osm_ways_profile(spec.profile) else generated.objects
+    )
     materials = _material_definitions(spec)
     counts = material_counts(material_indices, len(materials))
     expected_texture_paths, _ = _stock_ground_texture_table(
@@ -2654,43 +2741,46 @@ def _validate_milestone4(
             f"height scale={spec.height_scale:.3f}m"
         ),
     ))
-    checks.append((
-        "Road network emitted without object-budget truncation",
-        (not road_fit.truncated) or spec.max_road_objects == 0,
-        (
-            f"objects={len(road_fit.objects)}, limit={spec.max_road_objects}, "
-            f"truncated={road_fit.truncated}"
-        ),
-    ))
-    checks.append((
-        "Road junctions use bounded deterministic stock-road hubs",
-        road_fit.failed_connections == 0 and road_fit.maximum_connection_gap <= spec.road_connection_tolerance,
-        (
-            f"connections={road_fit.connection_count}, failed={road_fit.failed_connections}, "
-            f"caps={road_fit.junction_cap_objects}, "
-            f"maximum uncovered gap={road_fit.maximum_connection_gap:.3f}m"
-        ),
-    ))
-    checks.append((
-        "Road graph respects CWA's four-connection object limit",
-        road_fit.road_connection_slot_risk_nodes == 0,
-        (
-            f"slot-risk nodes={road_fit.road_connection_slot_risk_nodes}, "
-            f"suppressed degree-two caps={road_fit.suppressed_degree_two_caps}, "
-            f"complex unhubbed junctions={road_fit.complex_junctions_without_caps}, "
-            f"nearby hubs suppressed={road_fit.suppressed_nearby_hubs}"
-        ),
-    ))
-    checks.append((
-        "Road object chains remain connected",
-        road_fit.maximum_chain_gap <= spec.road_connection_tolerance,
-        f"max={road_fit.maximum_chain_gap:.3f}m, tolerance={spec.road_connection_tolerance:.3f}m",
-    ))
-    checks.append((
-        "Road model axes do not overlap longitudinally",
-        road_fit.maximum_model_overlap_metres <= 1e-4,
-        f"maximum overlap={road_fit.maximum_model_overlap_metres:.3f}m",
-    ))
+    # Native CWR-CE ways do not have CWA's 4-link object or P3D hub limits.
+    # These checks only describe the fitted, un-serialized legacy road mesh.
+    if not is_osm_ways_profile(spec.profile):
+        checks.append((
+            "Road network emitted without object-budget truncation",
+            (not road_fit.truncated) or spec.max_road_objects == 0,
+            (
+                f"objects={len(road_fit.objects)}, limit={spec.max_road_objects}, "
+                f"truncated={road_fit.truncated}"
+            ),
+        ))
+        checks.append((
+            "Road junctions use bounded deterministic stock-road hubs",
+            road_fit.failed_connections == 0 and road_fit.maximum_connection_gap <= spec.road_connection_tolerance,
+            (
+                f"connections={road_fit.connection_count}, failed={road_fit.failed_connections}, "
+                f"caps={road_fit.junction_cap_objects}, "
+                f"maximum uncovered gap={road_fit.maximum_connection_gap:.3f}m"
+            ),
+        ))
+        checks.append((
+            "Road graph respects CWA's four-connection object limit",
+            road_fit.road_connection_slot_risk_nodes == 0,
+            (
+                f"slot-risk nodes={road_fit.road_connection_slot_risk_nodes}, "
+                f"suppressed degree-two caps={road_fit.suppressed_degree_two_caps}, "
+                f"complex unhubbed junctions={road_fit.complex_junctions_without_caps}, "
+                f"nearby hubs suppressed={road_fit.suppressed_nearby_hubs}"
+            ),
+        ))
+        checks.append((
+            "Road object chains remain connected",
+            road_fit.maximum_chain_gap <= spec.road_connection_tolerance,
+            f"max={road_fit.maximum_chain_gap:.3f}m, tolerance={spec.road_connection_tolerance:.3f}m",
+        ))
+        checks.append((
+            "Road model axes do not overlap longitudinally",
+            road_fit.maximum_model_overlap_metres <= 1e-4,
+            f"maximum overlap={road_fit.maximum_model_overlap_metres:.3f}m",
+        ))
     checks.append((
         "Terrain grading changed playable corridors",
         grading.changed_cells > 0 if (dataset.roads or dataset.building_polygons) else True,
@@ -2824,9 +2914,14 @@ def _validate_milestone4(
     forest_on_roads = [
         obj for obj in generated.objects
         if (
-            obj.model_path.casefold() == spec.forest_tree_model.casefold()
+            (obj.model_path.casefold() == spec.forest_tree_model.casefold()
+             or (spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold()
+                 and obj.model_path.casefold() == NOGOVA_PINE_FOREST_SECONDARY_MODEL.casefold()))
             and forest_block_intersects_road_corridors(
-                road_corridors, obj.x, obj.z, block_size=spec.forest_tree_spacing
+                road_corridors, obj.x, obj.z,
+                block_size=max(50.0, spec.forest_tree_spacing)
+                if spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold()
+                else spec.forest_tree_spacing
             )
         ) or (
             hillside_model
@@ -2838,7 +2933,11 @@ def _validate_milestone4(
             everon_steep_model
             and obj.model_path.casefold() == everon_steep_model
             and forest_block_intersects_road_corridors(
-                road_corridors, obj.x, obj.z, block_size=everon_steep_footprint
+                road_corridors, obj.x, obj.z, block_size=(
+                    max(50.0, spec.forest_tree_spacing)
+                    if spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold()
+                    else everon_steep_footprint
+                )
             )
         )
     ]
@@ -2925,13 +3024,13 @@ def _validate_milestone4(
     ))
     checks.append((
         "All generated objects have stable unique IDs",
-        summary.object_count == len(generated.objects)
+        summary.object_count == len(expected_objects)
         and summary.object_ids == tuple(range(1, summary.object_count + 1)),
         f"{summary.object_count} objects",
     ))
     checks.append((
         "WRP object stream preserves tree-before-building priority",
-        summary.object_models == tuple(obj.model_path for obj in generated.objects),
+        summary.object_models == tuple(obj.model_path for obj in expected_objects),
         "roads -> forests/trees -> rural vegetation -> buildings -> infrastructure -> semantic sites",
     ))
     checks.append((
@@ -3501,6 +3600,8 @@ def _placement_driven_surface_overlay(
             str(getattr(spec, "forest_roadside_tree_model", "")).casefold(),
             *(str(model).casefold() for model in getattr(spec, "forest_roadside_tree_models", ())),
         }
+        if spec.forest_tree_model.casefold() == NOGOVA_PINE_FOREST_BLOCK_MODEL.casefold():
+            forest_models.add(NOGOVA_PINE_FOREST_SECONDARY_MODEL.casefold())
         forest_models.discard("")
         compact_prefix = (spec.name + r"\f\c_").casefold()
         rock_prefix = (spec.name + r"\i\rock_").casefold()
@@ -3706,10 +3807,9 @@ def _load_nonroad_objects(
         "starting_object_id": starting_object_id,
         "spec": _spec_fields(spec, _PLACEMENT_CACHE_FIELDS),
     }
-    # Everon uses the same stock Data3D T1 pivot as Kolgujev. The previous
-    # cache stored forest blocks at ground Y, burying their proxy trunks.
-    # Invalidate cached nonroad positions when correcting those stock pivots.
-    key = cache_key("nonroad-object-placement-v99-everon-stock-forest-pivots", payload)
+    # Stock Everon squares and triangles now fit measured P3D root samples.
+    # Old nominal-footprint placements must not bypass this grounding pass.
+    key = cache_key("nonroad-object-placement-v104-resistance-pine-pair", payload)
     path = cache_dir / "placements" / f"{key}.pickle" if cache_dir is not None else None
 
     def produce():
@@ -3994,10 +4094,63 @@ def _road_object_fingerprint(objects: Sequence[object]) -> str:
     )
 
 
+def _is_generated_road_p3d(model_path: str) -> bool:
+    """Recognize generated road-only P3Ds, not bridges/other infrastructure."""
+    return any(check(model_path) for check in (
+        is_generated_paved_road_model,
+        is_generated_gravel_road_model,
+        is_generated_dirt_road_model,
+        is_generated_paved_junction_model,
+        is_generated_gravel_junction_model,
+        is_generated_dirt_junction_model,
+    ))
+
+
+def _prune_unused_native_way_road_assets(
+    source_dir: Path,
+    world_name: str,
+    retained_model_paths: Sequence[str],
+) -> tuple[str, ...]:
+    """Remove road P3Ds left by prior builds but absent from the native WRP.
+
+    Keep generated bridge, barrier, utility and rock assets. A retained road
+    object from a non-road placement is also preserved if still referenced.
+    This is necessary for --keep-output: packing includes every source file.
+    """
+    infrastructure_dir = source_dir / "i"
+    if not infrastructure_dir.is_dir():
+        return ()
+    required = {
+        model.replace("/", "\\").casefold()
+        for model in retained_model_paths
+    }
+    removed: list[str] = []
+    for candidate in sorted(infrastructure_dir.glob("*.p3d")):
+        model = f"{world_name}\\i\\{candidate.name}".casefold()
+        if _is_generated_road_p3d(model) and model not in required:
+            candidate.unlink()
+            removed.append(f"i/{candidate.name}")
+
+    # All native roads use the .ways sidecar. No unused generated road-only
+    # texture or old procedural road-source metadata should be repacked.
+    if not any(_is_generated_road_p3d(model) for model in required):
+        for name in (
+            "g.paa", "gj.paa", "ge.paa", "dt.paa", "pv.paa",
+            "gravel-source-surfaces.txt",
+        ):
+            candidate = infrastructure_dir / name
+            if candidate.is_file():
+                candidate.unlink()
+                removed.append(f"i/{name}")
+    return tuple(removed)
+
+
 def _verify_single_world_pbo_layout(
     pbo_path: Path,
     world_name: str,
     infrastructure_generation: InfrastructureAssetResult | None,
+    *,
+    include_ways: bool = False,
 ) -> dict[str, object]:
     """Verify generated infrastructure is packed beside the WRP in one PBO.
 
@@ -4007,6 +4160,8 @@ def _verify_single_world_pbo_layout(
     """
     archive_entries = {entry.name.casefold() for entry in read_pbo(pbo_path)}
     expected_entries = ["config.cpp", f"{world_name}.wrp"]
+    if include_ways:
+        expected_entries.append(f"{world_name}.ways")
     generated_entries: list[str] = []
     if infrastructure_generation is not None:
         generated_entries.extend(infrastructure_generation.model_files)
@@ -4025,10 +4180,21 @@ def _verify_single_world_pbo_layout(
             "world PBO is missing generated runtime entries: " + ", ".join(missing)
         )
 
-    generated_road_models = tuple(
-        entry for entry in canonical_expected
-        if entry.casefold().startswith("i\\gravel") and entry.casefold().endswith(".p3d")
-    )
+    generated_road_models = tuple(sorted(
+        entry for entry in archive_entries
+        if entry.startswith("i\\") and _is_generated_road_p3d(entry)
+    ))
+    if include_ways:
+        referenced = {
+            name.replace("/", "\\").casefold()
+            for name in (infrastructure_generation.model_files if infrastructure_generation else ())
+        }
+        unused = tuple(entry for entry in generated_road_models if entry not in referenced)
+        if unused:
+            raise RuntimeError(
+                "native .ways PBO still includes unused generated road P3Ds: "
+                + ", ".join(unused)
+            )
     gravel_texture_entries = {
         rf"i\{_texture_file_stem('gravel')}.paa".casefold(),
         rf"i\{_texture_file_stem('gravel_edge')}.paa".casefold(),
@@ -4390,12 +4556,32 @@ def build_milestone4(
     )
     if nogova_clutter:
         all_objects = (*all_objects, *nogova_clutter)
+
+    # Terrain-following native ways cannot paint through an embankment that
+    # covers the stock bridge's roadway. Preserve only short stock asphalt
+    # covers above those buried bridge abutments; all other road P3Ds remain
+    # omitted from the native-ways WRP.
+    bridge_surface_covers: tuple[WorldObject, ...] = ()
+    if is_osm_ways_profile(spec.profile):
+        from .bridge_way_surface import bridge_road_surface_covers
+
+        bridge_surface_covers = bridge_road_surface_covers(
+            nonroads.objects, elevations, spec,
+            starting_id=len(all_objects) + 1,
+        )
+        if bridge_surface_covers:
+            all_objects = (*all_objects, *bridge_surface_covers)
+
     combined_model_usage: Counter[str] = Counter(dict(nonroads.model_usage))
     # Roads and semantic objects are much smaller populations than dense forest/
     # placement output. Scan each once, then use the aggregate everywhere else.
-    combined_model_usage.update(obj.model_path for obj in road_fit.objects)
+    # Native .ways roads still fit temporary P3Ds for grading/clearance,
+    # but those objects are NOT in the final WRP and must not generate assets.
+    if not is_osm_ways_profile(spec.profile):
+        combined_model_usage.update(obj.model_path for obj in road_fit.objects)
     combined_model_usage.update(obj.model_path for obj in semantic.objects)
     combined_model_usage.update(obj.model_path for obj in nogova_clutter)
+    combined_model_usage.update(obj.model_path for obj in bridge_surface_covers)
     generated = ObjectGenerationResult(
         objects=all_objects,
         road_objects=len(road_fit.objects),
@@ -4560,6 +4746,8 @@ def build_milestone4(
     dirt_texture_path: str | None = None
     road_surface_styles: dict[str, RoadSurfaceStyle] = {}
     road_surface_style_report: dict[str, dict[str, object]] = {}
+    native_way_donors: dict[str, str] = {}
+    native_way_donor_records: dict[str, object] = {}
 
     road_texture_donors: dict[str, str] = {}
 
@@ -4604,6 +4792,14 @@ def build_milestone4(
             )
             donor_textures[surface] = texture
             donor_record = road_records.get(canonical_asset_path(donor_model))
+            # The isolated engine can load a mounted P3D as a style donor,
+            # retaining visual UVs, lighting and separate roadway textures.
+            # Never reference a model not found in the configured asset roots.
+            if (
+                donor_record is not None
+                and donor_model.casefold().endswith(".p3d")
+            ):
+                native_way_donors[surface] = donor_model
             donor_bytes: bytes | None = None
             if donor_record is not None:
                 try:
@@ -4650,6 +4846,42 @@ def build_milestone4(
         paved_texture_path = donor_textures.get("paved") or paved_texture_path
         gravel_texture_path = donor_textures.get("gravel")
         dirt_texture_path = donor_textures.get("dirt")
+
+    # Road-only P3Ds are not needed for native ways. Independently resolve
+    # optional model donors against installed assets, even when no generated
+    # P3D road models were registered for final world placement.
+    if is_osm_ways_profile(spec.profile) and spec.asset_roots:
+        native_candidates = {
+            surface: effective_texture_donor(surface)
+            for surface in ("paved", "gravel", "dirt")
+        }
+        native_candidates = {
+            surface: model
+            for surface, model in native_candidates.items()
+            if model and model.casefold().endswith(".p3d")
+        }
+        if native_candidates:
+            native_scan = locate_assets_fast(
+                spec.asset_roots,
+                tuple(dict.fromkeys(native_candidates.values())),
+                cache_dir=getattr(spec, "cache_dir", None),
+                use_cache=bool(getattr(spec, "cache_enabled", True)),
+                refresh=bool(getattr(spec, "cache_refresh", False)),
+            )
+            available = {record.path: record for record in native_scan.records}
+            for surface, model in native_candidates.items():
+                record = available.get(canonical_asset_path(model))
+                if record is not None:
+                    native_way_donors[surface] = model
+                    native_way_donor_records[surface] = record
+
+    native_way_widths: dict[str, float] = {}
+    if is_osm_ways_profile(spec.profile) and spec.native_way_donor_width:
+        # The native writer requires a measured width for each actually
+        # exported surface; unused road types need no donor in Asset roots.
+        for surface, record in native_way_donor_records.items():
+            native_way_widths[surface] = _native_way_donor_width(record, surface)
+
     if generated_infrastructure_usage:
         infrastructure_library = ProceduralInfrastructureLibrary(
             spec.name,
@@ -4810,10 +5042,59 @@ def build_milestone4(
         elevations,
         wrp_texture_indices,
         texture_table_paths,
-        all_objects,
+        # Fit legacy road objects for terrain grading and object clearance, but
+        # serialize the roads only as native CWR-CE ways in this profile.
+        all_objects[len(road_fit.objects):] if is_osm_ways_profile(spec.profile) else all_objects,
         height_scale=spec.height_scale,
         renumber_object_ids=True,
     )
+
+    ways_path = source_dir / f"{spec.name}.ways"
+    ways_report: dict[str, object] = {"enabled": False}
+    if is_osm_ways_profile(spec.profile):
+        pruned_road_assets = _prune_unused_native_way_road_assets(
+            source_dir, spec.name, tuple(combined_model_usage),
+        )
+        if infrastructure_generation is None:
+            # A previous keep-output run may have written a catalogue of
+            # obsolete road-only variants. Never embed a dangling catalogue.
+            (source_dir / "i" / "infrastructure.json").unlink(missing_ok=True)
+        # A texture-only way uses that texture for BOTH appearance and
+        # wheel contacts. Use the visual face rather than the Roadway LOD
+        # texture, which can be untextured or have different artwork.
+        way_textures = {
+            surface: str(
+                road_surface_style_report.get(surface, {}).get("visual_texture")
+                or fallback
+            )
+            for surface, fallback in STOCK_WAY_TEXTURES.items()
+        }
+        ways_report = {
+            "enabled": True,
+            **write_osm_road_ways(
+                ways_path, dataset, projection,
+                include_minor_roads=spec.include_minor_roads,
+                surface_textures=way_textures,
+                surface_donors=native_way_donors,
+                surface_widths=native_way_widths,
+                require_donor_widths=bool(spec.native_way_donor_width),
+                bridge_objects=tuple(
+                    obj for obj in nonroads.objects
+                    if obj.model_path.replace("/", chr(92)).casefold()
+                    == r"o\hous\most_stred30.p3d"
+                ),
+            ),
+            "surface_textures": way_textures,
+            "surface_donors": native_way_donors,
+            "keep_donor_road_width": bool(spec.native_way_donor_width),
+            "pruned_unused_road_assets": list(pruned_road_assets),
+            "buried_bridge_road_covers": len(bridge_surface_covers),
+            "omitted_legacy_road_objects": len(road_fit.objects),
+        }
+    else:
+        # Reusing a build directory must not leak an obsolete .ways sidecar
+        # into an ordinary CWA/CWR-CE world.
+        ways_path.unlink(missing_ok=True)
 
     debug_layers_path: Path | None = None
     if bool(getattr(spec, "debug_layers", False)):
@@ -5022,7 +5303,8 @@ def build_milestone4(
     )
     report_progress(94, "Verifying generated assets inside the world PBO")
     pbo_layout = _verify_single_world_pbo_layout(
-        pbo_path, spec.name, infrastructure_generation
+        pbo_path, spec.name, infrastructure_generation,
+        include_ways=is_osm_ways_profile(spec.profile),
     )
 
     report_progress(95, "Calculating build fingerprints")
@@ -5236,6 +5518,14 @@ def build_milestone4(
         )
         if repeat_clutter:
             repeat_objects = (*repeat_objects, *repeat_clutter)
+        if is_osm_ways_profile(spec.profile):
+            from .bridge_way_surface import bridge_road_surface_covers
+            repeat_bridge_covers = bridge_road_surface_covers(
+                repeat_nonroads.objects, repeat_elevations, spec,
+                starting_id=len(repeat_objects) + 1,
+            )
+            if repeat_bridge_covers:
+                repeat_objects = (*repeat_objects, *repeat_bridge_covers)
         repeat_fingerprint = _generation_fingerprint(
             spec,
             repeat_elevations,
@@ -5260,7 +5550,8 @@ def build_milestone4(
             repeat_elevations,
             repeat_texture_indices,
             repeat_texture_paths,
-            repeat_objects,
+            repeat_objects[len(repeat_roads.objects):]
+            if is_osm_ways_profile(spec.profile) else repeat_objects,
             height_scale=spec.height_scale,
             renumber_object_ids=True,
         )
@@ -5528,6 +5819,7 @@ def build_milestone4(
             "coastline_seed_count": raster.coastline_seed_count,
         },
         "pbo_layout": pbo_layout,
+        "road_ways": ways_report,
         "playability": {
             "road_fitting": {key: value for key, value in asdict(road_fit).items() if key != "objects"},
             "terrain_grading": grading_doc,
@@ -5577,7 +5869,10 @@ def build_milestone4(
         ],
         "spawn": asdict(spawn),
         "objects": {
-            "total": len(all_objects),
+            "total": len(all_objects) - (
+                len(road_fit.objects) if is_osm_ways_profile(spec.profile) else 0
+            ),
+            "legacy_road_objects_fitted_for_terrain": len(road_fit.objects),
             "wrp_serialization_order": [
                 "roads",
                 "forest_and_trees",
@@ -5588,7 +5883,7 @@ def build_milestone4(
                 "bridges",
                 "semantic_sites",
             ],
-            "roads": len(road_fit.objects),
+            "roads": 0 if is_osm_ways_profile(spec.profile) else len(road_fit.objects),
             "buildings": nonroads.building_objects,
             "building_final_footprint_plans": len(building_placement_plans),
             "building_road_nudges": nonroads.building_road_nudges,

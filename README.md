@@ -202,6 +202,24 @@ This does not change post-build cleanup behavior.
 
 Buildings and other objects are checked against the final road layout so that generated scenery does not simply occupy the same physical space because two datasets happened to disagree.
 
+### CWR-CE native OSM road ways (opt-in)
+
+Select **Game profile: cwr-ce-ways** in the GUI or pass
+`--profile cwr-ce-ways` to the CLI when targeting
+[CWR-CE's isolated OSM-style road ways feature branch](https://github.com/svamp3717/CWR-CE/tree/feature/osm-style-road-ways-isolated).
+Worldgen writes a `<world>.ways` sidecar beside the WRP and packages it into
+the world PBO. Compatible road ways are merged into longer chains and rural
+corners gain adaptive, clearance-aware curves. Long rural straights can
+also become gentle, deterministic S-curves when there is enough open space,
+without moving junctions, modeled bridge/tunnel approaches or urban roads.
+Each chain uses shared road nodes and either a resolved P3D road-material donor (preserving UVs, lighting,
+and roadway contact) or a stock-matched texture fallback instead of thousands
+of legacy road P3Ds. Terrain grading and building clearance still use fitted
+road geometry. The existing `cwa` and
+`cwr-ce` profiles retain their original behavior. Bridges and tunnels
+still need separate modeled geometry. See the
+[native road ways guide](docs/cwr-ce-osm-road-ways.md).
+
 ## Deterministic generation
 
 CWR Worldgen is designed to produce reproducible worlds.

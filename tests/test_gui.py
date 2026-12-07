@@ -473,7 +473,7 @@ class GuiCommandTests(unittest.TestCase):
         self.assertEqual(
             command[command.index("--forest-polygon-sink-fraction") + 1], "0.25"
         )
-        self.assertEqual(NOGOVA_PINE_FOREST_BLOCK_MODEL, r"o\tree\les_nw_jehl_ctver_pruhozi.p3d")
+        self.assertEqual(NOGOVA_PINE_FOREST_BLOCK_MODEL, r"o\tree\les_nw_jehl_T1.p3d")
         self.assertEqual(NOGOVA_PINE_FOREST_STEEP_MODEL, r"o\tree\les_nw_jehl_trojuhelnik.p3d")
 
     def test_resistance_pine_vegetation_does_not_change_ground_texture(self) -> None:
@@ -635,6 +635,132 @@ class GuiCommandTests(unittest.TestCase):
         self.assertNotIn("--no-steep-hill-bushes", command)
         self.assertNotIn("--no-wetland-reeds", command)
 
+    def test_game_profile_is_remembered_and_restored(self) -> None:
+        class _Choice:
+            def __init__(self, value: str) -> None:
+                self.value = value
+                self.callback = None
+
+            def get(self) -> str:
+                return self.value
+
+            def set(self, value: str) -> None:
+                self.value = value
+                if self.callback is not None:
+                    self.callback()
+
+            def trace_add(self, mode: str, callback) -> None:
+                assert mode == "write"
+                self.callback = callback
+
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "gui-state.json"
+            gui = object.__new__(WorldgenGui)
+            gui.state_path = path
+            selection = _Choice("cwa")
+            gui.vars = {"profile": selection}
+            WorldgenGui._install_game_profile_persistence(gui)
+            selection.set("cwr-ce-ways")
+            self.assertEqual(load_gui_state(path)["profile"], "cwr-ce-ways")
+            restored = defaults_with_recent_source(
+                default_gui_values(), load_gui_state(path),
+            )
+            self.assertEqual(restored["profile"], "cwr-ce-ways")
+            self.assertIn("cwr-ce-ways", build_milestone9_command(
+                restored, python="python",
+            ))
+            selection.set("cwr-ce")
+            self.assertEqual(load_gui_state(path)["profile"], "cwr-ce")
+
+    def test_game_profile_ignores_corrupt_or_obsolete_state(self) -> None:
+        for state in ({}, {"profile": "not-a-profile"}, {"profile": 19}):
+            restored = defaults_with_recent_source(default_gui_values(), state)
+            self.assertEqual(restored["profile"], "cwa")
+
+
+    def test_native_way_width_flag_parses_for_frozen_source_builds(self) -> None:
+        from cwr_worldgen.cli import _parser
+
+        for name in ("milestone5", "milestone6", "milestone7", "milestone8", "milestone9"):
+            args = _parser().parse_args([
+                name, "--output", "out", "--source-dir", "source",
+                "--profile", "cwr-ce-ways", "--native-way-donor-width",
+            ])
+            self.assertTrue(args.native_way_donor_width)
+            self.assertEqual(args.profile, "cwr-ce-ways")
+
+    def test_native_donor_width_reaches_real_milestone9_spec_constructor(self) -> None:
+        """Exercise CLI -> Milestone9Spec, not just argparse flag parsing."""
+        from cwr_worldgen import cli
+        from cwr_worldgen.milestone9 import Milestone9Spec
+
+        values = default_gui_values()
+        values.update({
+            "profile": "cwr-ce-ways",
+            "native_way_donor_width": True,
+        })
+        gui_command = build_milestone9_command(values, python="python")
+        # Run the exact GUI-generated command through CLI dispatch. No actual
+        # world build is needed to expose a missing dataclass constructor field.
+        command = gui_command[gui_command.index("milestone9"):]
+        with patch.object(cli, "build_milestone9") as build, patch.object(
+            cli, "_print_result",
+        ):
+            self.assertEqual(cli.main(command), 0)
+        spec = build.call_args.args[1]
+        self.assertIsInstance(spec, Milestone9Spec)
+        self.assertTrue(spec.native_way_donor_width)
+        self.assertEqual(spec.profile, "cwr-ce-ways")
+
+        # Unchecking remains a valid no-op default in the actual constructor.
+        values["native_way_donor_width"] = False
+        command = build_milestone9_command(values, python="python")
+        command = command[command.index("milestone9"):]
+        with patch.object(cli, "build_milestone9") as build, patch.object(
+            cli, "_print_result",
+        ):
+            self.assertEqual(cli.main(command), 0)
+        self.assertFalse(build.call_args.args[1].native_way_donor_width)
+
+    def test_native_donor_width_accepted_by_all_frozen_milestone_specs(self) -> None:
+        from cwr_worldgen.source_pipeline import Milestone5Spec
+        from cwr_worldgen.milestone6 import Milestone6Spec
+        from cwr_worldgen.milestone7 import Milestone7Spec
+        from cwr_worldgen.milestone8 import Milestone8Spec
+        from cwr_worldgen.milestone9 import Milestone9Spec
+        for spec_type in (
+            Milestone5Spec, Milestone6Spec, Milestone7Spec,
+            Milestone8Spec, Milestone9Spec,
+        ):
+            with self.subTest(spec=spec_type.__name__):
+                self.assertTrue(spec_type(
+                    source_dir=Path("."), native_way_donor_width=True,
+                ).native_way_donor_width)
+                self.assertFalse(spec_type(source_dir=Path(".")).native_way_donor_width)
+
+    def test_native_way_donor_width_is_optional_and_saved_in_gui_commands(self) -> None:
+        defaults = default_gui_values()
+        defaults["profile"] = "cwr-ce-ways"
+        self.assertFalse(defaults["native_way_donor_width"])
+        command = build_milestone9_command(defaults, python="python")
+        self.assertNotIn("--native-way-donor-width", command)
+
+        defaults["native_way_donor_width"] = True
+        command = build_milestone9_command(defaults, python="python")
+        self.assertEqual(command.count("--native-way-donor-width"), 1)
+        restored = defaults_with_recent_source(
+            default_gui_values(), {"native_way_donor_width": True},
+        )
+        self.assertTrue(restored["native_way_donor_width"])
+        restored_off = defaults_with_recent_source(
+            default_gui_values(), {"native_way_donor_width": False},
+        )
+        self.assertFalse(restored_off["native_way_donor_width"])
+        invalid = defaults_with_recent_source(
+            default_gui_values(), {"native_way_donor_width": "false"},
+        )
+        self.assertFalse(invalid["native_way_donor_width"])
+
     def test_gui_state_restores_road_donors_between_restarts(self) -> None:
         defaults = defaults_with_recent_source(
             default_gui_values(),
@@ -683,11 +809,16 @@ class GuiCommandTests(unittest.TestCase):
                 ),
                 "dirt_road_model": _Value(r"o\\road\\ces25.p3d"),
                 "dirt_road_curve_model": _Value(""),
+                "native_way_donor_width": _Value(True),
             }
 
             WorldgenGui._persist_road_asset_state(gui)
 
             state = load_gui_state(state_path)
+            self.assertIs(state["native_way_donor_width"], True)
+            self.assertTrue(defaults_with_recent_source(
+                default_gui_values(), state,
+            )["native_way_donor_width"])
             self.assertEqual(
                 state["gravel_road_model"],
                 r"sebnam_obj\\sebtrailpath25.p3d",

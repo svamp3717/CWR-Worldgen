@@ -96,7 +96,7 @@ _HOUSE_STYLE_IDENTIFIER_TO_LABEL = {
 }
 NOGOVA_FOREST_BLOCK_MODEL = r"o\tree\les_nw_ctver_pruhozi_T1.p3d"
 NOGOVA_FOREST_STEEP_MODEL = r"o\tree\les_nw_trojuhelnik.p3d"
-NOGOVA_PINE_FOREST_BLOCK_MODEL = r"o\tree\les_nw_jehl_ctver_pruhozi.p3d"
+NOGOVA_PINE_FOREST_BLOCK_MODEL = r"o\tree\les_nw_jehl_T1.p3d"
 NOGOVA_PINE_FOREST_STEEP_MODEL = r"o\tree\les_nw_jehl_trojuhelnik.p3d"
 NOGOVA_LEAF_SINGLE_TREE_MODEL = r"o\tree\Javor01.p3d"
 NOGOVA_PINE_SINGLE_TREE_MODEL = r"o\tree\smrk_maly.p3d"
@@ -486,6 +486,14 @@ def defaults_with_recent_source(
         result["odol_buildings"] = state["odol_buildings"]
     if type(state.get("binarize_config")) is bool:
         result["binarize_config"] = state["binarize_config"]
+    if type(state.get("native_way_donor_width")) is bool:
+        result["native_way_donor_width"] = state["native_way_donor_width"]
+    # Game profile is a GUI preference, not the saved-profile file itself.
+    # Reject invalid/stale values rather than passing them into builds.
+    if isinstance(state.get("profile"), str) and state["profile"] in {
+        "cwa", "cwr-ce", "cwr-ce-ways",
+    }:
+        result["profile"] = state["profile"]
     if isinstance(state.get("world_seed"), str):
         result["world_seed"] = state["world_seed"]
     deploy_text = str(state.get("last_deploy_mod_dir", "")).strip()
@@ -776,6 +784,7 @@ def build_milestone9_command(values: dict[str, object], python: str | None = Non
         "strict_assets": "--strict-assets",
         "keep_output": "--keep-output",
         "include_minor_roads": "--include-minor-roads",
+        "native_way_donor_width": "--native-way-donor-width",
         "cache_refresh": "--cache-refresh",
         "no_cache": "--no-cache",
         "normalization_refresh": "--normalization-refresh",
@@ -1077,6 +1086,7 @@ def default_gui_values() -> dict[str, object]:
         "osm_asset_mapping_global_textures": "",
         "keep_output": False,
         "include_minor_roads": True,
+        "native_way_donor_width": False,
         **DEFAULT_ROAD_MODEL_VALUES,
         "fence_donor_model": "",
         "fence_donor_length": "",
@@ -1361,6 +1371,7 @@ class WorldgenGui(tk.Tk):
         self._configure_style()
         self._build_ui()
         self._set_defaults()
+        self._install_game_profile_persistence()
         self._install_appearance_state_persistence()
         self._install_road_asset_state_persistence()
         self._install_odol_building_state_persistence()
@@ -1369,6 +1380,23 @@ class WorldgenGui(tk.Tk):
         self._show_step(0)
         self.after(100, self._drain_output)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _install_game_profile_persistence(self) -> None:
+        variable = self.vars.get("profile")
+        if variable is not None:
+            variable.trace_add("write", lambda *_args: self._persist_game_profile())
+
+    def _persist_game_profile(self) -> None:
+        variable = self.vars.get("profile")
+        if variable is None:
+            return
+        profile = str(variable.get())
+        if profile not in {"cwa", "cwr-ce", "cwr-ce-ways"}:
+            return
+        try:
+            update_gui_state(self.state_path, {"profile": profile})
+        except OSError:
+            pass
 
     def _install_appearance_state_persistence(self) -> None:
         for key in ("ground_textures", "vegetation_style"):
@@ -1394,6 +1422,7 @@ class WorldgenGui(tk.Tk):
 
     def _install_road_asset_state_persistence(self) -> None:
         for key in (
+            "native_way_donor_width",
             "paved_road_model",
             "paved_road_curve_model",
             "gravel_road_model",
@@ -1427,7 +1456,8 @@ class WorldgenGui(tk.Tk):
         values: dict[str, object] = {
             key: self.vars[key].get()
             for key in (
-                "paved_road_model",
+                "native_way_donor_width",
+            "paved_road_model",
                 "paved_road_curve_model",
                 "gravel_road_model",
                 "gravel_road_curve_model",
@@ -1782,7 +1812,7 @@ class WorldgenGui(tk.Tk):
             wraplength=700,
         ).grid(row=5, column=1, columnspan=2, sticky="w", pady=(0, 8))
         ttk.Label(world, text="Game profile").grid(row=6, column=0, sticky="w", padx=(0, 10), pady=4)
-        ttk.Combobox(world, textvariable=self._var("profile"), values=("cwa", "cwr-ce"), state="readonly", width=18).grid(row=6, column=1, sticky="w", pady=4)
+        ttk.Combobox(world, textvariable=self._var("profile"), values=("cwa", "cwr-ce", "cwr-ce-ways"), state="readonly", width=18).grid(row=6, column=1, sticky="w", pady=4)
         ttk.Button(world, text="Suggest names from display name", command=self._suggest_names).grid(row=7, column=1, sticky="w", pady=(10, 0))
         ttk.Label(
             world,
@@ -2488,6 +2518,22 @@ class WorldgenGui(tk.Tk):
         self._entry_row(
             road_models, 6, "Dirt-track curve P3D (optional)", "dirt_road_curve_model", advanced=True
         )
+        keep_width = ttk.Checkbutton(
+            road_models,
+            text="Keep donor road width (CWR-CE native .ways only)",
+            variable=self._var("native_way_donor_width", False, boolean=True),
+        )
+        keep_width.grid(row=7, column=0, columnspan=3, sticky="w", pady=(7, 1))
+        self._register_advanced_setting(
+            "native_way_donor_width", keep_width,
+            normal_style="TCheckbutton", changed_style="AdvancedChanged.TCheckbutton",
+        )
+        ttk.Label(
+            road_models,
+            text="Uses the P3D's measured connector width for paved, dirt and gravel; "
+                 "requires all three donor models in Asset roots. Unchecked uses OSM road widths.",
+            style="Hint.TLabel", wraplength=760,
+        ).grid(row=8, column=0, columnspan=3, sticky="w", pady=(0, 3))
 
         fence_models = ttk.LabelFrame(advanced.body, text="Fence model donors", padding=10)
         fence_models.pack(fill="x", pady=(0, 10))
@@ -3867,6 +3913,7 @@ class WorldgenGui(tk.Tk):
     def _on_close(self) -> None:
         if (self.process is not None or self._pipeline_active) and not messagebox.askyesno(APP_TITLE, "A process is still running. Stop it and exit?"):
             return
+        self._persist_game_profile()
         self._persist_appearance_state()
         self._persist_road_asset_state()
         self._persist_odol_building_state()
