@@ -1,16 +1,19 @@
-# CWR-CE native OSM road ways profile
+# Open Poseidon native OSM road ways profile
 
-The **cwr-ce-ways** game profile targets
+The **Open Poseidon** game profile targets
 [CWR-CE's isolated native OSM-style road implementation](https://github.com/svamp3717/CWR-CE/tree/feature/osm-style-road-ways-isolated).
 Use that engine branch (or a CWR-CE build containing the feature). Ordinary
 **cwa** and **cwr-ce** profiles are unchanged.
 
 ## Selecting the profile
 
-In Worldgen's GUI, choose **Game profile > cwr-ce-ways** and build normally.
+In Worldgen's GUI, choose **Game profile > Open Poseidon** and build normally.
 The same selector is exposed on the CLI:
 
-    python -m cwr_worldgen milestone9 --source-dir source-data/map --output build/world --profile cwr-ce-ways
+    python -m cwr_worldgen milestone9 --source-dir source-data/map --output build/world --profile open-poseidon
+
+The previous CLI identifier `cwr-ce-ways` remains a compatibility alias;
+existing saved GUI settings and profile files are migrated automatically.
 
 The normal DEM, OSM, terrain grading, buildings, terrain textures, and scenery
 pipeline still runs. The additional output is **worldname.ways**, beside
@@ -271,7 +274,7 @@ passes. Terrain grading remains based on the original source corridor.
 ### Gentle curves on long straight sections
 
 Corner rounding alone leaves long OSM straight lines completely straight.
-For the **cwr-ce-ways** profile, the exporter now also considers straight
+For the **Open Poseidon** profile, the exporter now also considers straight
 rural spans of at least **140 m**, including consecutive nearly collinear
 OSM sections, for a smooth, low-frequency S-curve. Road sections adjoining
 a sampled sharp-bend curve need **250 m** of room instead, to avoid
@@ -359,7 +362,7 @@ the texture and donor match:
 
 The emitted source is listed under **road_ways.surface_sources** in the
 build manifest. **road_ways.surface_donors** (milestone4+) lists models
-confirmed in Asset roots. These updates apply only to the **cwr-ce-ways**
+confirmed in Asset roots. These updates apply only to the **Open Poseidon**
 profile and require the isolated CWR-CE engine branch or a build containing it.
 
 ## Current limitations

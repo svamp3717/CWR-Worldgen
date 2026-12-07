@@ -14,6 +14,8 @@ from .model import (
     DEFAULT_MAX_BUILDINGS,
     DEFAULT_MAX_FOREST_OBJECTS,
     DEFAULT_MAX_ROAD_OBJECTS,
+    GAME_PROFILES,
+    normalize_game_profile,
     HeightmapSpec,
     OsmSpec,
     PlayabilitySpec,
@@ -45,12 +47,13 @@ def _add_common_world_arguments(
     parser.add_argument("--display-name", default=default_display_name, help="name shown in the island list")
     parser.add_argument(
         "--profile",
-        choices=("cwa", "cwr-ce", "cwr-ce-ways"),
+        type=normalize_game_profile,
+        choices=GAME_PROFILES,
         default=default_profile,
         help=(
             "target runtime: cwa for original 1.99 compatibility; cwr-ce for "
-            "the remastered engine; cwr-ce-ways for native CWR-CE OSM-style "
-            "road ways (sidecar instead of road P3Ds)"
+            "the remastered engine; open-poseidon for Open Poseidon native OSM-style "
+            "road ways (sidecar instead of road P3Ds; cwr-ce-ways remains an alias)"
         ),
     )
     if include_grid:
@@ -164,7 +167,7 @@ def _add_osm_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--point-building-footprint", type=float, default=12.0, help="assumed square footprint for OSM building nodes in metres")
     parser.add_argument("--max-forest-objects", type=int, default=DEFAULT_MAX_FOREST_OBJECTS, help=f"primary-forest object warning threshold; exceeded values are logged and generation continues; 0 disables primary forest objects (default: {DEFAULT_MAX_FOREST_OBJECTS:,})")
     parser.add_argument("--include-minor-roads", action="store_true", help="also import paths, footways, cycleways, bridleways, and pedestrian ways")
-    parser.add_argument("--native-way-donor-width", action="store_true", help="cwr-ce-ways only: keep measured P3D donor width instead of OSM road width; donor must be in Asset roots")
+    parser.add_argument("--native-way-donor-width", action="store_true", help="Open Poseidon only: keep measured P3D donor width instead of OSM road width; donor must be in Asset roots")
 
 
 def _osm_kwargs(args: argparse.Namespace) -> dict[str, object]:
@@ -235,7 +238,7 @@ def _add_source_feature_arguments(
     parser.add_argument("--max-forest-objects", type=int, default=DEFAULT_MAX_FOREST_OBJECTS, help=f"primary-forest object warning threshold; exceeded values are logged and generation continues; 0 disables primary forest objects (default: {DEFAULT_MAX_FOREST_OBJECTS:,})")
     parser.add_argument("--include-minor-roads", action="store_true", dest="include_minor_roads", help="include service, track and other minor OSM roads")
     parser.add_argument("--no-minor-roads", action="store_false", dest="include_minor_roads", help="exclude service, track and other minor OSM roads")
-    parser.add_argument("--native-way-donor-width", action="store_true", help="cwr-ce-ways only: keep measured P3D donor width rather than OSM width; donor must be in Asset roots")
+    parser.add_argument("--native-way-donor-width", action="store_true", help="Open Poseidon only: keep measured P3D donor width rather than OSM width; donor must be in Asset roots")
     parser.set_defaults(include_minor_roads=include_minor_roads_default)
 
 

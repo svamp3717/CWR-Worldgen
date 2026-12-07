@@ -174,7 +174,7 @@ road models remain dots. No object positions or saved WRP bytes are altered.
 Modern Arma ODOL versions and assets available only in unselected archives
 are not decoded.
 
-## Native CWR-CE OSM ways
+## Open Poseidon native OSM ways
 
 Island Studio automatically discovers a matching `<world>.ways` alongside a
 loose `<world>.wrp`, or in the same directory inside a selected PBO/IFA

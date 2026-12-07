@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""CWR-CE native, model-free OSM-style road way export.
+"""Open Poseidon native, model-free OSM-style road way export.
 
 The engine's feature/osm-style-road-ways reader expects local X/Z coordinates,
 shared integer node IDs, and a texture or optional P3D material donor.
@@ -17,6 +17,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import substring
 from shapely.strtree import STRtree
 
+from .model import OPEN_POSEIDON_PROFILE, normalize_game_profile
 from .playability import (
     _PAVED_RUN_REPAIR_MAXIMUM_LOCAL_TURN_DEGREES,
     _PAVED_RUN_REPAIR_MAXIMUM_TANGENT_METRES,
@@ -54,7 +55,7 @@ STOCK_WAY_TEXTURES = {
 
 
 def is_osm_ways_profile(profile: str) -> bool:
-    return profile == "cwr-ce-ways"
+    return normalize_game_profile(profile) == OPEN_POSEIDON_PROFILE
 
 
 def _non_ground(tags: Mapping[str, str]) -> bool:

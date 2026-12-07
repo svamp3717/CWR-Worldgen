@@ -660,17 +660,24 @@ class GuiCommandTests(unittest.TestCase):
             selection = _Choice("cwa")
             gui.vars = {"profile": selection}
             WorldgenGui._install_game_profile_persistence(gui)
-            selection.set("cwr-ce-ways")
-            self.assertEqual(load_gui_state(path)["profile"], "cwr-ce-ways")
+            selection.set("Open Poseidon")
+            self.assertEqual(load_gui_state(path)["profile"], "open-poseidon")
             restored = defaults_with_recent_source(
                 default_gui_values(), load_gui_state(path),
             )
-            self.assertEqual(restored["profile"], "cwr-ce-ways")
-            self.assertIn("cwr-ce-ways", build_milestone9_command(
+            self.assertEqual(restored["profile"], "Open Poseidon")
+            self.assertIn("open-poseidon", build_milestone9_command(
                 restored, python="python",
             ))
             selection.set("cwr-ce")
             self.assertEqual(load_gui_state(path)["profile"], "cwr-ce")
+            for old_profile in ("cwr-ce-ways", "open-poseidon", "Open Poseidon"):
+                restored = defaults_with_recent_source(
+                    default_gui_values(), {"profile": old_profile},
+                )
+                self.assertEqual(restored["profile"], "Open Poseidon")
+                command = build_milestone9_command(restored, python="python")
+                self.assertEqual(command[command.index("--profile") + 1], "open-poseidon")
 
     def test_game_profile_ignores_corrupt_or_obsolete_state(self) -> None:
         for state in ({}, {"profile": "not-a-profile"}, {"profile": 19}):
@@ -684,10 +691,15 @@ class GuiCommandTests(unittest.TestCase):
         for name in ("milestone5", "milestone6", "milestone7", "milestone8", "milestone9"):
             args = _parser().parse_args([
                 name, "--output", "out", "--source-dir", "source",
-                "--profile", "cwr-ce-ways", "--native-way-donor-width",
+                "--profile", "open-poseidon", "--native-way-donor-width",
             ])
             self.assertTrue(args.native_way_donor_width)
-            self.assertEqual(args.profile, "cwr-ce-ways")
+            self.assertEqual(args.profile, "open-poseidon")
+            legacy = _parser().parse_args([
+                name, "--output", "out", "--source-dir", "source",
+                "--profile", "cwr-ce-ways",
+            ])
+            self.assertEqual(legacy.profile, "open-poseidon")
 
     def test_native_donor_width_reaches_real_milestone9_spec_constructor(self) -> None:
         """Exercise CLI -> Milestone9Spec, not just argparse flag parsing."""
@@ -696,7 +708,7 @@ class GuiCommandTests(unittest.TestCase):
 
         values = default_gui_values()
         values.update({
-            "profile": "cwr-ce-ways",
+            "profile": "Open Poseidon",
             "native_way_donor_width": True,
         })
         gui_command = build_milestone9_command(values, python="python")
@@ -710,7 +722,7 @@ class GuiCommandTests(unittest.TestCase):
         spec = build.call_args.args[1]
         self.assertIsInstance(spec, Milestone9Spec)
         self.assertTrue(spec.native_way_donor_width)
-        self.assertEqual(spec.profile, "cwr-ce-ways")
+        self.assertEqual(spec.profile, "open-poseidon")
 
         # Unchecking remains a valid no-op default in the actual constructor.
         values["native_way_donor_width"] = False
@@ -740,7 +752,7 @@ class GuiCommandTests(unittest.TestCase):
 
     def test_native_way_donor_width_is_optional_and_saved_in_gui_commands(self) -> None:
         defaults = default_gui_values()
-        defaults["profile"] = "cwr-ce-ways"
+        defaults["profile"] = "open-poseidon"
         self.assertFalse(defaults["native_way_donor_width"])
         command = build_milestone9_command(defaults, python="python")
         self.assertNotIn("--native-way-donor-width", command)

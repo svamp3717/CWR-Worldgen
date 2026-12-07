@@ -85,9 +85,13 @@ def test_ways_skip_bridge_and_tunnel_and_clip_to_terrain(tmp_path):
 
 def test_native_ways_profile_is_opt_in_and_validated():
     validate_world_identity(
+        name="test_world", display_name="Test World", profile="open-poseidon",
+    )
+    assert is_osm_ways_profile("open-poseidon")
+    assert is_osm_ways_profile("cwr-ce-ways")
+    validate_world_identity(
         name="test_world", display_name="Test World", profile="cwr-ce-ways",
     )
-    assert is_osm_ways_profile("cwr-ce-ways")
     assert not is_osm_ways_profile("cwr-ce")
     assert not is_osm_ways_profile("cwa")
     with pytest.raises(ValueError, match="profile"):

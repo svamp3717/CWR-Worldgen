@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Read-only native CWR-CE .ways networks in local world X/Z metres."""
+"""Read-only Open Poseidon .ways networks in local world X/Z metres."""
 from __future__ import annotations
 
 from dataclasses import dataclass

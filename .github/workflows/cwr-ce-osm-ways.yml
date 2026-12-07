@@ -1,9 +1,10 @@
-name: Validate CWR-CE native road ways
+name: Validate Open Poseidon native road ways
 
 on:
   push:
     branches:
       - feature/cwr-ce-osm-road-ways
+      - feature/island-studio-osm-ways
   pull_request:
     paths:
       - "src/cwr_worldgen/road_ways.py"
