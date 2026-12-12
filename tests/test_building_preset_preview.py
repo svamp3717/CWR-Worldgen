@@ -19,6 +19,7 @@ from cwr_worldgen.building_preset_preview import (
     stock_preview_groups,
     _preview_asset_record,
     stock_model_preview,
+    MissingPreviewAssetError,
 )
 from cwr_worldgen.osm_house_modeler_styles import find_country_profile, load_country_profiles
 from cwr_worldgen.stock_building_extensions import STOCK_BUILDING_RESISTANCE_PRESET
@@ -117,6 +118,31 @@ class BuildingPresetPreviewTests(unittest.TestCase):
             catalog.load_model.assert_called_once()
             catalog.scan_catalogue.assert_not_called()
             self.assertEqual(renderer.render_textured_model.call_count, 2)
+
+    def test_missing_model_has_distinct_recoverable_error(self):
+        catalog, sources, renderer = Mock(), Mock(), Mock()
+        with patch("cwr_worldgen.building_preset_preview._stock_browser_modules",
+                   return_value=(catalog, sources, renderer)), \
+             patch("cwr_worldgen.building_preset_preview._preview_asset_record",
+                   return_value=None), \
+             patch("cwr_worldgen.building_preset_preview._preview_texture_resolver"):
+            with self.assertRaises(MissingPreviewAssetError):
+                stock_model_preview("data3d/house.p3d", (), 35.0, {})
+
+    def test_missing_textures_are_reported_with_rendered_preview(self):
+        catalog, sources, renderer = Mock(), Mock(), Mock()
+        renderer.render_textured_model.return_value = (np.zeros((20, 20, 3), dtype=np.uint8), 1, 2)
+        cache = {
+            "resolver": Mock(),
+            "mipmaps": Mock(),
+            "model_path": "data3d\\house.p3d",
+            "model": SimpleNamespace(points=np.zeros((3, 3)), faces=(object(),), source="Data3D.pbo!house.p3d"),
+        }
+        with patch("cwr_worldgen.building_preset_preview._stock_browser_modules",
+                   return_value=(catalog, sources, renderer)):
+            preview = stock_model_preview("data3d/house.p3d", (), 35.0, cache)
+        self.assertTrue(preview.missing_assets)
+        self.assertIn("unresolved textures", preview.detail)
 
     def test_sample_key_rejects_unknown_preset(self):
         with self.assertRaises(ValueError):
