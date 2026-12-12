@@ -516,10 +516,14 @@ class GuiCommandTests(unittest.TestCase):
         gui_source = (
             Path(__file__).resolve().parents[1] / "src" / "cwr_worldgen" / "gui.py"
         ).read_text(encoding="utf-8")
-        self.assertIn(
-            '("Download/merge Overture building data", "overture_buildings", True)',
-            gui_source,
-        )
+        source_page = gui_source.split("    def _build_source_page(", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn('text="Download/merge Overture building data"', source_page)
+        self.assertIn('self._var("overture_buildings", True, boolean=True)', source_page)
+        self.assertIn('text="Download Mapillary street furniture (optional)"', source_page)
+        self.assertIn('self._var("mapillary", False, boolean=True)', source_page)
+        self.assertIn('text="Refresh cached Mapillary tiles"', source_page)
+        self.assertTrue(default_gui_values()["overture_buildings"])
+        self.assertFalse(default_gui_values()["mapillary"])
 
     def test_procedural_building_interiors_are_opt_in(self) -> None:
         values = default_gui_values()
