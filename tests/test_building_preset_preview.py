@@ -12,6 +12,7 @@ from PIL import Image
 
 from cwr_worldgen.building_preset_preview import (
     SAMPLES,
+    PROCEDURAL_GROUPS,
     procedural_previews,
     render_mesh,
     sample_key,
@@ -56,6 +57,29 @@ class BuildingPresetPreviewTests(unittest.TestCase):
         for preview in previews:
             self.assertEqual(preview.image.size, (300, 240))
             self.assertTrue(np.any(np.asarray(preview.image) != 232))
+
+    def test_procedural_samples_cover_all_engine_families(self):
+        from cwr_worldgen import procedural_buildings as pb
+        from cwr_worldgen.building_semantics import worship_building_class
+        from cwr_worldgen.worship_building_policy import load_worship_style_rules
+
+        keys = [sample_key("procedural-auto", (59.8586, 17.6389), sample)
+                for sample in SAMPLES]
+        self.assertEqual({key.family for key in keys}, set(pb._FAMILY_COLOURS))
+        self.assertEqual({key.outbuilding_kind for key in keys if key.family == "outbuilding"},
+                         {"shed", "garage"})
+        religious_classes = {
+            worship_building_class({"building": sample[1]} if isinstance(sample[1], str)
+                                   else sample[1])
+            for sample in PROCEDURAL_GROUPS["Religious"]
+        }
+        self.assertEqual(religious_classes, set(load_worship_style_rules()))
+
+    def test_selected_procedural_examples_render_only_requested_samples(self):
+        examples = PROCEDURAL_GROUPS["Industrial"][:1]
+        previews = procedural_previews("procedural-auto", (59.8586, 17.6389),
+                                       samples=examples)
+        self.assertEqual([preview.label for preview in previews], [examples[0][0]])
 
     def test_stock_preview_lists_real_catalogue_entries(self):
         models = stock_preview_models(STOCK_BUILDING_RESISTANCE_PRESET)
