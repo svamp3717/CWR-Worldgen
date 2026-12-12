@@ -151,7 +151,14 @@ def test_raw_and_normalized_frozen_source_and_regrid(tmp_path):
     assert [(p.tags["source"], p.tags["kind"]) for p in dataset.mapped_street_furniture] == [
         ("osm", "bench"), ("mapillary", "waste_bin"),
     ]
-    assert len(load_normalized_dataset(normalized).mapped_street_furniture) == 2
+    cache = tmp_path / "parsed-cache"
+    load_normalized_dataset(normalized, cache_dir=cache)
+    cached = load_normalized_dataset(normalized, cache_dir=cache)
+    assert cached.parsed_cache_hit and len(cached.mapped_street_furniture) == 2
+    target = regrid_sources(SourceRegridSpec(source_dir=root, output_source_dir=tmp_path / "regrid", cell_size=25))
+    assert target.osm_json_path.read_bytes() == bundle.osm_json_path.read_bytes()
+    assert (target.root / "osm" / "raw-overpass.json").read_bytes() == raw
+    assert json.loads(target.manifest_path.read_text())["mapillary"]["features"] == 1
 
 
 def test_observed_furniture_placement_prioritizes_osm_and_skips_duplicate():
