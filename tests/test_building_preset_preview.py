@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import unittest
 from types import SimpleNamespace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
 import numpy as np
 from PIL import Image
@@ -13,6 +16,8 @@ from cwr_worldgen.building_preset_preview import (
     render_mesh,
     sample_key,
     stock_preview_models,
+    _preview_asset_record,
+    stock_model_preview,
 )
 from cwr_worldgen.osm_house_modeler_styles import find_country_profile, load_country_profiles
 from cwr_worldgen.stock_building_extensions import STOCK_BUILDING_RESISTANCE_PRESET
@@ -54,6 +59,37 @@ class BuildingPresetPreviewTests(unittest.TestCase):
         models = stock_preview_models(STOCK_BUILDING_RESISTANCE_PRESET)
         self.assertTrue(models)
         self.assertTrue(all(m.model_path.casefold().endswith(".p3d") for m in models))
+
+    def test_exact_lookup_does_not_request_full_archive_fallback(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            record = SimpleNamespace(path="data3d\\house.p3d", readable=True)
+            with patch("cwr_worldgen.fast_asset_scan_policy.locate_assets_fast",
+                       return_value=SimpleNamespace(records=(record,))) as locate:
+                self.assertIs(_preview_asset_record("Data3D/house.p3d", (root,), root), record)
+                self.assertEqual(locate.call_args.args[1], ("data3d\\house.p3d",))
+                self.assertFalse(locate.call_args.kwargs["allow_archive_fallback"])
+
+    def test_stock_preview_decodes_only_selected_model_and_reuses_it_on_rotation(self):
+        record = SimpleNamespace(path="data3d\\house.p3d", source="Data3D.pbo",
+                                 size=100, dependencies=(), readable=True)
+        catalog, sources, renderer = Mock(), Mock(), Mock()
+        catalog.load_model.return_value = SimpleNamespace(
+            points=np.zeros((3, 3)), faces=(object(),), source="Data3D.pbo!house.p3d",
+        )
+        renderer.render_textured_model.return_value = (np.zeros((20, 20, 3), dtype=np.uint8), 1, 0)
+        cache = {}
+        with patch("cwr_worldgen.building_preset_preview._stock_browser_modules",
+                   return_value=(catalog, sources, renderer)), \
+             patch("cwr_worldgen.building_preset_preview._preview_asset_record",
+                   return_value=record) as lookup, \
+             patch("cwr_worldgen.building_preset_preview._preview_texture_resolver"):
+            stock_model_preview(record.path, (), 35.0, cache)
+            stock_model_preview(record.path, (), 125.0, cache)
+            lookup.assert_called_once()
+            catalog.load_model.assert_called_once()
+            catalog.scan_catalogue.assert_not_called()
+            self.assertEqual(renderer.render_textured_model.call_count, 2)
 
     def test_sample_key_rejects_unknown_preset(self):
         with self.assertRaises(ValueError):
