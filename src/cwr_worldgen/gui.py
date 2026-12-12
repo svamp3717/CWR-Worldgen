@@ -960,6 +960,8 @@ def build_fetch_command(values: dict[str, object], python: str | None = None) ->
         command.append("--no-overture-buildings")
     if values.get("mapillary", False):
         command.append("--mapillary")
+        if values.get("mapillary_refresh_tiles"):
+            command.append("--refresh-mapillary-tiles")
     return command
 
 
@@ -1159,6 +1161,7 @@ def default_gui_values() -> dict[str, object]:
         "residential_infill": True,
         "overture_buildings": True,
         "mapillary": False,
+        "mapillary_refresh_tiles": False,
         "max_residential_infill_buildings": "1500",
         "residential_infill_spacing": "68",
         "residential_infill_min_area": "1800",
@@ -2452,6 +2455,13 @@ class WorldgenGui(tk.Tk):
                 pady=3,
             )
 
+        ttk.Button(common, text="Mapillary source / get access token",
+                   command=lambda: __import__("webbrowser").open("https://www.mapillary.com/dashboard/developers")).grid(
+                       row=(len(choices)+1)//2, column=0, sticky="w", pady=4)
+        ttk.Checkbutton(common, text="Refresh cached Mapillary tiles",
+                        variable=self._var("mapillary_refresh_tiles", False, boolean=True)).grid(
+                            row=(len(choices)+1)//2, column=1, sticky="w", pady=4)
+
         advanced = Disclosure(body, "Advanced generation, cache and PBO settings", self._var("show_advanced", False, boolean=True))
         advanced.pack(fill="x", pady=(14, 0))
         features = ttk.LabelFrame(advanced.body, text="Additional generated features", padding=10)
@@ -2779,6 +2789,7 @@ class WorldgenGui(tk.Tk):
             "reference_map": self.vars["reference_map"].get(),
             "overture_buildings": self.vars["overture_buildings"].get(),
             "mapillary": self.vars["mapillary"].get(),
+            "mapillary_refresh_tiles": self.vars["mapillary_refresh_tiles"].get(),
         }
 
     def _validation_values(self) -> dict[str, object]:
@@ -2799,6 +2810,7 @@ class WorldgenGui(tk.Tk):
             "reference_map": self.vars["reference_map"].get(),
             "overture_buildings": self.vars["overture_buildings"].get(),
             "mapillary": self.vars["mapillary"].get(),
+            "mapillary_refresh_tiles": self.vars["mapillary_refresh_tiles"].get(),
         })
         return values
 
