@@ -19,11 +19,53 @@ from . import procedural_buildings as pb
 from .osm_house_modeler_styles import find_country_profile, load_country_profiles
 
 # Synthetic footprints rather than a prediction of the buildings in the selected area.
-SAMPLES = (
-    ("Rural house", "house", 8.0, 12.0, "rural"),
-    ("Town house", "house", 10.0, 16.0, "town"),
-    ("Apartment building", "apartments", 14.0, 24.0, "city"),
-)
+PROCEDURAL_GROUPS = {
+    "Residential": (
+        ("Rural house", "house", 8.0, 12.0, "rural"),
+        ("Town house", "terrace", 10.0, 16.0, "town"),
+        ("Apartment building", "apartments", 14.0, 24.0, "city"),
+        ("Cabin", "cabin", 6.0, 8.0, "rural"),
+    ),
+    "Commercial": (
+        ("Shop", "retail", 10.0, 16.0, "town"),
+        ("Office building", "office", 16.0, 24.0, "city"),
+        ("Supermarket", "supermarket", 20.0, 32.0, "town"),
+        ("Hotel", "hotel", 16.0, 28.0, "city"),
+    ),
+    "Industrial": (
+        ("Factory", "factory", 20.0, 32.0, "town"),
+        ("Warehouse", "warehouse", 24.0, 40.0, "town"),
+        ("Hangar", "hangar", 24.0, 32.0, "rural"),
+    ),
+    "Agricultural": (
+        ("Barn", "barn", 12.0, 24.0, "rural"),
+        ("Farm building", "farm_auxiliary", 10.0, 18.0, "rural"),
+        ("Stable", "stable", 10.0, 20.0, "rural"),
+    ),
+    "Civic / Public": (
+        ("School", "school", 16.0, 30.0, "town"),
+        ("Public building", "public", 14.0, 22.0, "town"),
+        ("Hospital", "hospital", 20.0, 32.0, "city"),
+        ("Kindergarten", "kindergarten", 10.0, 16.0, "town"),
+    ),
+    "Religious": (
+        ("Church", "church", 12.0, 22.0, "town"),
+        ("Orthodox church", {"building": "church", "religion": "christian",
+                             "denomination": "orthodox"}, 14.0, 20.0, "town"),
+        ("Mosque", "mosque", 14.0, 20.0, "town"),
+        ("Synagogue", "synagogue", 12.0, 18.0, "town"),
+        ("Temple", "temple", 14.0, 20.0, "town"),
+        ("Shrine", "shrine", 6.0, 8.0, "rural"),
+        ("Place of worship", {"building": "yes", "amenity": "place_of_worship"},
+         12.0, 18.0, "town"),
+    ),
+    "Outbuildings": (
+        ("Shed", "shed", 4.0, 6.0, "rural"),
+        ("Garage", "garage", 6.0, 8.0, "town"),
+        ("Carport", "carport", 6.0, 8.0, "rural"),
+    ),
+}
+SAMPLES = tuple(sample for group in PROCEDURAL_GROUPS.values() for sample in group)
 
 
 @dataclass(frozen=True)
@@ -42,7 +84,7 @@ def sample_key(identifier: str, center: tuple[float, float], sample, world_name:
     """Use the same style-aware variant selection as real building generation."""
     _label, building, width, length, context = sample
     lat, lon = center
-    tags = {"building": building}
+    tags = {"building": building} if isinstance(building, str) else dict(building)
     profile = None
     if identifier not in {"auto", "procedural-auto"}:
         profile = find_country_profile(load_country_profiles(), identifier)
@@ -127,9 +169,10 @@ def render_mesh(points, faces, textures, *, size=(300, 240), azimuth=35.0) -> Im
     return Image.fromarray(image)
 
 
-def procedural_previews(identifier: str, center: tuple[float,float], world_name="preview", azimuth=35.0):
+def procedural_previews(identifier: str, center: tuple[float,float], world_name="preview",
+                        azimuth=35.0, *, samples=None):
     results = []
-    for sample in SAMPLES:
+    for sample in SAMPLES if samples is None else samples:
         key = sample_key(identifier, center, sample, world_name)
         token = key.texture_style_token or key.regional_style
         roof_token = f"{key.roof_style}|{key.roof_material}|{','.join(key.colour_palette[:4])}"
@@ -366,6 +409,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
     models = []
     groups = {}
     category_ids = []
+    procedural_samples = []
     results = queue.Queue()
     busy = [False]
     closed = [False]
@@ -398,7 +442,13 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         model = models[model_picker.current()] if is_stock and 0<=model_picker.current()<len(models) else None
         if is_stock and model is None:
             return
-        roots = current_roots()
+        samples = ()
+        if not is_stock:
+            index = model_picker.current()
+            if not 0 <= index < len(procedural_samples):
+                return
+            samples = tuple(procedural_samples[index])
+        roots = current_roots() if is_stock else ()
         asset_actions(False)
         if is_stock and not roots:
             show([])
@@ -406,7 +456,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
             status.set("Add the game/mod folder or PBO in Asset utilities, then retry.")
             asset_actions(True)
             return
-        if roots != last_roots[0]:
+        if is_stock and roots != last_roots[0]:
             stock_cache.clear()
             last_roots[0] = roots
         busy[0] = True
@@ -425,7 +475,8 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
                     items = [stock_model_preview(model.model_path, roots, current_angle, stock_cache,
                                                  progress=lambda message: results.put(("progress", message)))]
                 else:
-                    items = procedural_previews(identifier,center,world_name,current_angle)
+                    items = procedural_previews(identifier, center, world_name, current_angle,
+                                                samples=samples)
                 results.put(("done", (items, None)))
             except Exception as exc:
                 results.put(("done", ([], exc)))
@@ -451,8 +502,8 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         busy[0] = False
         picker.configure(state="readonly")
         is_stock = ids[picker.current()] in stock_ids
-        category_picker.configure(state="readonly" if is_stock and groups else "disabled")
-        model_picker.configure(state="readonly" if is_stock and models else "disabled")
+        category_picker.configure(state="readonly" if category_ids else "disabled")
+        model_picker.configure(state="readonly" if (models if is_stock else procedural_samples) else "disabled")
         rotate.configure(state="normal")
         if error:
             status.set(f"Preview unavailable: {error}")
@@ -480,6 +531,23 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         category = category_ids[index]
         asset_actions(False)
         models.clear()
+        procedural_samples.clear()
+        if ids[picker.current()] not in stock_ids:
+            members = PROCEDURAL_GROUPS[category]
+            # Page the galleries in groups of three to fit the preview window.
+            pages = [members[i:i + 3] for i in range(0, len(members), 3)]
+            procedural_samples.extend(pages)
+            labels = [f"Examples {i * 3 + 1}–{i * 3 + len(page)}"
+                      for i, page in enumerate(pages)]
+            if len(pages) == 1:
+                labels[0] = "All examples"
+            procedural_samples.extend((sample,) for sample in members)
+            labels.extend(sample[0] for sample in members)
+            model_picker.set("")
+            model_picker.configure(values=labels, state="readonly")
+            model_picker.current(0)
+            start()
+            return
         if category is None:
             unique = {}
             for members in groups.values():
@@ -507,6 +575,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         models.clear()
         groups.clear()
         category_ids.clear()
+        procedural_samples.clear()
         identifier = ids[picker.current()]
         category_picker.set("")
         category_picker.configure(values=(), state="disabled")
@@ -537,7 +606,13 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
             category_picker.current(initial_category)
             choose_category()
             return
-        start()
+        category_ids.extend(PROCEDURAL_GROUPS)
+        category_picker.configure(
+            values=[f"{label} ({len(members)})" for label, members in PROCEDURAL_GROUPS.items()],
+            state="readonly",
+        )
+        category_picker.current(0)
+        choose_category()
 
     def retry():
         if busy[0] or closed[0]:
