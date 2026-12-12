@@ -180,7 +180,7 @@ def stock_model_preview(model_path: str, roots: Sequence[Path], azimuth: float, 
     item = cache["models"].get(canonical_asset_path(model_path))
     if item is None:
         raise ValueError("Model not found in your asset roots. Add the game or mod folder under Utilities → Asset checker.")
-    model = catalog.load_model(item, cache["catalogue"], lod_quality="fast")
+    model = catalog.load_model(item, cache["catalogue"], lod_quality="full")
     if not len(model.faces):
         raise ValueError("This P3D's visual geometry could not be decoded.")
     pixels, hits, misses = renderer.render_textured_model(
@@ -213,7 +213,8 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
     ttk.Label(controls,text="Building preset").grid(row=0,column=0,padx=(0,8))
     picker = ttk.Combobox(controls,values=names,state="readonly")
     picker.grid(row=0,column=1,sticky="ew")
-    picker.current(ids.index(selected[0]) if selected and selected[0] in ids else 0)
+    initial = selected[0] if selected and selected[0] in ids else "procedural-auto"
+    picker.current(ids.index(initial) if initial in ids else 0)
     angle = [35.0]
     stock_cache = {}
     from .gui import resolve_gui_path
@@ -260,7 +261,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         identifier = ids[picker.current()]
         is_stock = identifier in stock_ids
         model = models[model_picker.current()] if is_stock and 0<=model_picker.current()<len(models) else None
-        if is_stock and model is None:
+        if is_stock and (model is None or not roots):
             return
         busy[0] = True
         picker.configure(state="disabled")
@@ -344,5 +345,6 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
     picker.bind("<<ComboboxSelected>>",choose)
     model_picker.bind("<<ComboboxSelected>>",lambda _event:start())
     win.protocol("WM_DELETE_WINDOW",close)
+    win.grab_set()
     win.after(60,poll)
     choose()
