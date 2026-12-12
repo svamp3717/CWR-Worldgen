@@ -210,6 +210,37 @@ def stock_preview_models(identifier: str):
     return _load_stock_preset_models((identifier,))
 
 
+STOCK_PLACEMENT_FILTERS = ("All placements", "Rural", "Urban", "Both")
+PROCEDURAL_PLACEMENT_FILTERS = ("Rural", "Urban", "Both")
+
+
+def stock_models_for_placement(models, placement):
+    """Filter exact reviewed placement labels, not guessed model dimensions."""
+    if placement == "All placements":
+        return tuple(models)
+    return tuple(model for model in models
+                 if model.placement.strip().casefold() == placement.casefold())
+
+
+def procedural_context_samples(sample, placement):
+    """Generate the same representative footprint in actual settlement contexts.
+
+    Both displays a rural and urban variant, not a fictional third style.
+    Preserve town vs city for samples originally designed for an urban context.
+    """
+    label, building, width, length, context = sample
+    urban_context = context if context in {"town", "city"} else "town"
+    rural = (f"{label} (Rural)", building, width, length, "rural")
+    urban = (f"{label} (Urban)", building, width, length, urban_context)
+    if placement == "Rural":
+        return (rural,)
+    if placement == "Urban":
+        return (urban,)
+    if placement == "Both":
+        return (rural, urban)
+    raise ValueError(f"Unknown procedural preview placement: {placement}")
+
+
 def stock_preview_groups(models):
     """Use reviewed catalogue categories, with legacy family metadata as fallback.
 
@@ -392,6 +423,9 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
     browse = ttk.Frame(win, padding=(10, 0))
     browse.grid(row=1, column=0, sticky="ew")
     browse.columnconfigure(3, weight=1)
+    ttk.Label(browse, text="Placement").grid(row=0, column=4, padx=(12, 6))
+    placement_picker = ttk.Combobox(browse, state="disabled", width=15)
+    placement_picker.grid(row=0, column=5, sticky="w")
     ttk.Label(browse, text="Category").grid(row=0, column=0, padx=(0, 6))
     category_picker = ttk.Combobox(browse, state="disabled", width=25)
     category_picker.grid(row=0, column=1, sticky="w", padx=(0, 12))
@@ -420,6 +454,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
     photos = []
     models = []
     groups = {}
+    stock_models = []
     category_ids = []
     procedural_samples = []
     results = queue.Queue()
@@ -474,6 +509,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         busy[0] = True
         picker.configure(state="disabled")
         category_picker.configure(state="disabled")
+        placement_picker.configure(state="disabled")
         model_picker.configure(state="disabled")
         rotate.configure(state="disabled")
         show([])
@@ -515,6 +551,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         picker.configure(state="readonly")
         is_stock = ids[picker.current()] in stock_ids
         category_picker.configure(state="readonly" if category_ids else "disabled")
+        placement_picker.configure(state="readonly")
         model_picker.configure(state="readonly" if (models if is_stock else procedural_samples) else "disabled")
         rotate.configure(state="normal")
         if error:
@@ -546,26 +583,31 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         procedural_samples.clear()
         if ids[picker.current()] not in stock_ids:
             members = PROCEDURAL_GROUPS[category]
-            # Page the galleries in groups of three to fit the preview window.
-            pages = [members[i:i + 3] for i in range(0, len(members), 3)]
-            procedural_samples.extend(pages)
-            labels = [f"Examples {i * 3 + 1}–{i * 3 + len(page)}"
-                      for i, page in enumerate(pages)]
-            if len(pages) == 1:
-                labels[0] = "All examples"
-            procedural_samples.extend((sample,) for sample in members)
-            labels.extend(sample[0] for sample in members)
+            placement = placement_picker.get()
+            variants = [procedural_context_samples(sample, placement) for sample in members]
+            if placement == "Both":
+                # Keep the two versions of each building side by side.
+                procedural_samples.extend(variants)
+                labels = [sample[0] for sample in members]
+            else:
+                # Single-context galleries retain the three-at-a-time layout.
+                flat = tuple(variant[0] for variant in variants)
+                pages = [flat[i:i + 3] for i in range(0, len(flat), 3)]
+                procedural_samples.extend(pages)
+                labels = [f"Examples {i * 3 + 1}–{i * 3 + len(page)}"
+                          for i, page in enumerate(pages)]
+                if len(pages) == 1:
+                    labels[0] = "All examples"
+                procedural_samples.extend(variants)
+                labels.extend(sample[0] for sample in members)
             model_picker.set("")
             model_picker.configure(values=labels, state="readonly")
             model_picker.current(0)
             start()
             return
         if category is None:
-            unique = {}
-            for members in groups.values():
-                for model in members:
-                    unique.setdefault(model.model_path.replace("/", "\\").casefold(), model)
-            models.extend(unique.values())
+            models.extend(sorted(stock_models_for_placement(stock_models, placement_picker.get()),
+                                 key=lambda model: model.model_path.casefold()))
         else:
             models.extend(groups[category])
         model_picker.set("")
@@ -582,10 +624,31 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         model_picker.current(0)
         start()
 
+    def choose_placement(_event=None):
+        if busy[0] or closed[0]:
+            return
+        if ids[picker.current()] not in stock_ids:
+            choose_category()
+            return
+        previous = category_picker.current()
+        category = category_ids[previous] if 0 <= previous < len(category_ids) else "Residential"
+        filtered = stock_models_for_placement(stock_models, placement_picker.get())
+        groups.clear()
+        groups.update(stock_preview_groups(filtered))
+        category_ids[:] = [None, *groups]
+        category_picker.configure(
+            values=[f"All buildings ({len(filtered)})",
+                    *(f"{label} ({len(members)})" for label, members in groups.items())],
+            state="readonly",
+        )
+        category_picker.current(category_ids.index(category) if category in category_ids else 0)
+        choose_category()
+
     def choose(_event=None):
         asset_actions(False)
         models.clear()
         groups.clear()
+        stock_models.clear()
         category_ids.clear()
         procedural_samples.clear()
         identifier = ids[picker.current()]
@@ -593,31 +656,27 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         category_picker.configure(values=(), state="disabled")
         model_picker.set("")
         model_picker.configure(values=(),state="disabled")
+        placement_picker.set("")
+        placement_picker.configure(values=(), state="disabled")
         if identifier in stock_ids:
             try:
-                groups.update(stock_preview_groups(stock_preview_models(identifier)))
+                stock_models.extend(stock_preview_models(identifier))
             except (OSError,ValueError,RuntimeError) as exc:
                 show([])
+                rotate.configure(state="disabled")
                 status.set(str(exc))
                 return
-            if not groups:
+            if not stock_models:
                 show([])
+                rotate.configure(state="disabled")
                 status.set("This preset contains no catalogued buildings.")
                 return
-            category_ids.extend((None, *groups))
-            total = len({model.model_path.replace("/", "\\").casefold()
-                         for members in groups.values() for model in members})
-            category_picker.configure(
-                values=[f"All buildings ({total})",
-                        *(f"{label} ({len(members)})" for label, members in groups.items())],
-                state="readonly",
-            )
-            # Start on real houses when available, rather than a random ruin.
-            initial_category = next((i for i, label in enumerate(category_ids)
-                                     if label and label.casefold() == "residential"), 0)
-            category_picker.current(initial_category)
-            choose_category()
+            placement_picker.configure(values=STOCK_PLACEMENT_FILTERS, state="readonly")
+            placement_picker.current(0)
+            choose_placement()
             return
+        placement_picker.configure(values=PROCEDURAL_PLACEMENT_FILTERS, state="readonly")
+        placement_picker.current(2)
         category_ids.extend(PROCEDURAL_GROUPS)
         category_picker.configure(
             values=[f"{label} ({len(members)})" for label, members in PROCEDURAL_GROUPS.items()],
@@ -647,6 +706,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
     ttk.Button(controls,text="Close",command=close).grid(row=0,column=3)
     picker.bind("<<ComboboxSelected>>",choose)
     category_picker.bind("<<ComboboxSelected>>",choose_category)
+    placement_picker.bind("<<ComboboxSelected>>",choose_placement)
     model_picker.bind("<<ComboboxSelected>>",lambda _event:start())
     win.protocol("WM_DELETE_WINDOW",close)
     win.after(60,poll)
