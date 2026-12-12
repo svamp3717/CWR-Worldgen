@@ -958,6 +958,8 @@ def build_fetch_command(values: dict[str, object], python: str | None = None) ->
         command.append("--reference-map")
     if values.get("overture_buildings", True) is False:
         command.append("--no-overture-buildings")
+    if values.get("mapillary", False):
+        command.append("--mapillary")
     return command
 
 
@@ -1156,6 +1158,7 @@ def default_gui_values() -> dict[str, object]:
         "bridge_water_clearance": "18.0",
         "residential_infill": True,
         "overture_buildings": True,
+        "mapillary": False,
         "max_residential_infill_buildings": "1500",
         "residential_infill_spacing": "68",
         "residential_infill_min_area": "1800",
@@ -2421,6 +2424,7 @@ class WorldgenGui(tk.Tk):
             ("Procedural bridges (instead of Nogova)", "procedural_bridges", True),
             ("Fill empty residential areas", "residential_infill", True),
             ("Download/merge Overture building data", "overture_buildings", True),
+            ("Download Mapillary street furniture (optional)", "mapillary", False),
             ("Rural vegetation", "rural_vegetation", True),
             ("Tall grass in OSM meadows", "meadow_grass", True),
             ("Field hay bales (disabled; barn-only clutter)", "haybales", False),
@@ -2774,6 +2778,7 @@ class WorldgenGui(tk.Tk):
             "refresh": self.vars["fetch_refresh"].get(),
             "reference_map": self.vars["reference_map"].get(),
             "overture_buildings": self.vars["overture_buildings"].get(),
+            "mapillary": self.vars["mapillary"].get(),
         }
 
     def _validation_values(self) -> dict[str, object]:
@@ -2793,6 +2798,7 @@ class WorldgenGui(tk.Tk):
             "refresh": self.vars["fetch_refresh"].get(),
             "reference_map": self.vars["reference_map"].get(),
             "overture_buildings": self.vars["overture_buildings"].get(),
+            "mapillary": self.vars["mapillary"].get(),
         })
         return values
 
@@ -3502,6 +3508,20 @@ class WorldgenGui(tk.Tk):
         if self.process is not None or self._pipeline_active:
             messagebox.showwarning(APP_TITLE, "A process is already running")
             return
+        if any("--mapillary" in command for command, _description in jobs):
+            from .mapillary import TOKEN_ENV
+            if not os.environ.get(TOKEN_ENV, "").strip():
+                from tkinter import simpledialog
+                token = simpledialog.askstring(
+                    "Mapillary access token",
+                    "Enter a free Mapillary API access token from mapillary.com/dashboard/developers. "
+                    "It is kept only for this Worldgen session, never saved to profiles. "
+                    "Cancel to stop the fetch.",
+                    show="*", parent=self,
+                )
+                if not token or not token.strip():
+                    return
+                os.environ[TOKEN_ENV] = token.strip()
         self._stop_requested.clear()
         self._pipeline_jobs = jobs
         self._pipeline_position = 0
