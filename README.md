@@ -53,6 +53,36 @@ Original game and addon P3D models can also be used through selectable building 
 
 Multiple building catalogues can be enabled together.
 
+### Custom mod building presets
+
+Use **Appearance → Open custom preset folder…**, or create a folder named
+`building_presets` beside the Worldgen EXE (in source mode, in the working
+directory used to launch Worldgen). Copy building catalogue JSONs exported by
+the P3D Categoriser into that folder and restart Worldgen.
+
+- A new filename adds a new selectable mod preset. Its `display_name` is used
+  as the label, or the filename when no display name is supplied.
+- A filename matching a bundled building catalogue, case-insensitively (for
+  example `fdf.json` or `haus.pbo buildings only.json`), completely replaces
+  that catalogue without modifying the installed files or its preset ID.
+- Remove the override and restart to restore the bundled catalogue. Invalid
+  local files are ignored with warnings; invalid overrides leave the bundled
+  catalogue available.
+- Custom presets support the same multi-selection, category and placement
+  filtering and model previews as bundled mod presets. The referenced P3Ds
+  and textures still need to be installed; add their game/mod directory or
+  PBO in Asset utilities.
+
+The existing building catalogue formats (schema 5 reviewed categories and
+placement, or legacy schema 1 families) are supported. External catalogue
+content hashes are included in stock placement cache keys and build catalogue
+metadata. Keep the same filename when sharing a saved profile; share the JSON
+and required assets separately.
+
+Set `CWR_WORLDGEN_BUILDING_PRESETS_DIR` before launch to use a different
+catalogue directory for both GUI and CLI builds.
+
+
 Building placement also takes terrain and nearby roads into account. The generator grades terrain where required, checks physical road clearance and can select smaller compatible models when a chosen stock building does not fit safely.
 
 ## Terrain and appearance
