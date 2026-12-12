@@ -9,6 +9,7 @@ import math
 import queue
 import sys
 import threading
+import time
 from typing import Sequence
 
 import numpy as np
@@ -169,23 +170,93 @@ def _stock_browser_modules():
     return catalog, sources, renderer
 
 
-def stock_model_preview(model_path: str, roots: Sequence[Path], azimuth: float, cache: dict):
-    """Render the actual local P3D with the existing browser's texture resolver."""
+def _preview_asset_record(path: str, roots: Sequence[Path], cache_dir: Path):
+    """Resolve just one asset; never build a complete installation catalogue."""
+    from .assets import canonical_asset_path
+    from .fast_asset_scan_policy import locate_assets_fast
+
+    canonical = canonical_asset_path(path)
+    namespace = canonical.split("\\", 1)[0]
+    existing = tuple(root for root in roots if root.exists())
+    # Prefer the archive explicitly matching the requested namespace, then
+    # installation directories, then other explicit archives.
+    ordered = tuple(sorted(existing, key=lambda root: (
+        0 if root.is_file() and root.name.casefold() in
+        {namespace + ".pbo", namespace + ".pbo.zst"} else
+        1 if root.is_dir() else 2
+    )))
+    result = locate_assets_fast(
+        ordered, (canonical,), cache_dir=cache_dir, allow_archive_fallback=False,
+    )
+    return next((record for record in result.records
+                 if record.path == canonical and record.readable), None)
+
+
+def _preview_texture_resolver(sources, roots, cache_dir):
+    """Share the browser's lazy decoder but forbid a whole-game texture scan."""
+    from .assets import canonical_asset_path, read_asset_record_bytes
+    from .fast_asset_scan_policy import _dependency_candidates
+
+    class PreviewTextureResolver(sources.TextureResolver):
+        def _index_all(self):
+            # The asset tools normally fall back to indexing every installed PBO.
+            # A single preview must not do that for one missing texture.
+            return
+
+        def load_bytes(self, texture_path, source):
+            canonical = canonical_asset_path(texture_path)
+            if canonical in self.bytes_cache:
+                return super().load_bytes(canonical, source)
+            data = super().load_bytes(canonical, source)
+            if data is not None:
+                return data
+            model_path = canonical_asset_path(source.rsplit("!", 1)[-1])
+            for candidate in _dependency_candidates(model_path, canonical):
+                record = _preview_asset_record(candidate, roots, cache_dir)
+                if record is None:
+                    continue
+                try:
+                    data = read_asset_record_bytes(record)
+                except (OSError, ValueError, RuntimeError):
+                    continue
+                self._cache_raw(canonical, data)
+                return data
+            return None
+
+    return PreviewTextureResolver(roots)
+
+
+def stock_model_preview(model_path: str, roots: Sequence[Path], azimuth: float,
+                        cache: dict, progress=lambda _message: None):
+    """Render one local P3D using the shared browser backend and exact lookup."""
     from .assets import canonical_asset_path
     catalog, sources, renderer = _stock_browser_modules()
-    if "catalogue" not in cache:
-        cache["catalogue"] = catalog.scan_catalogue(roots)
-        cache["resolver"] = sources.TextureResolver(roots)
-        cache["models"] = {canonical_asset_path(item.path): item for item in cache["catalogue"].models}
-    item = cache["models"].get(canonical_asset_path(model_path))
-    if item is None:
-        raise ValueError("Model not found in your asset roots. Add the game or mod folder under Utilities → Asset checker.")
-    model = catalog.load_model(item, cache["catalogue"], lod_quality="full")
-    if not len(model.faces):
-        raise ValueError("This P3D's visual geometry could not be decoded.")
+    canonical = canonical_asset_path(model_path)
+    cache_dir = catalog._browser_cache_dir()
+    if "resolver" not in cache:
+        cache["resolver"] = _preview_texture_resolver(sources, roots, cache_dir)
+        cache["mipmaps"] = renderer.MipmapCache()
+    if cache.get("model_path") != canonical:
+        progress("Locating selected P3D in game/mod assets…")
+        record = _preview_asset_record(canonical, roots, cache_dir)
+        if record is None:
+            raise ValueError("Model not found by exact lookup. Add its PBO or game/mod folder under Utilities → Asset checker.")
+        item = catalog.BrowserAsset("model", record.path, record.source,
+                                    record.size, record.dependencies)
+        single = catalog.BrowserCatalogue(tuple(roots), (item,),
+                                          {(item.source, item.path): record})
+        progress("Decoding selected P3D geometry…")
+        model = catalog.load_model(item, single, lod_quality="full")
+        if not len(model.faces):
+            raise ValueError("This P3D's visual geometry could not be decoded.")
+        cache["model"] = model
+        cache["model_path"] = canonical
+    model = cache["model"]
+    progress("Rendering model and resolving its textures…")
     pixels, hits, misses = renderer.render_textured_model(
         model.points, model.faces, cache["resolver"], model.source,
         width=420, height=300, azim_deg=azimuth, elev_deg=25.0,
+        mipmap_cache=cache["mipmaps"],
     )
     note = "Local P3D model"
     if misses:
@@ -236,6 +307,8 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
     results = queue.Queue()
     busy = [False]
     closed = [False]
+    started_at = [0.0]
+    stage = [""]
 
     def show(items):
         for widget in gallery.winfo_children():
@@ -268,27 +341,39 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         model_picker.configure(state="disabled")
         rotate.configure(state="disabled")
         show([])
-        status.set("Rendering preview…" if not is_stock else "Finding local model and rendering preview…")
+        started_at[0] = time.monotonic()
+        stage[0] = "Rendering preview…" if not is_stock else "Locating selected P3D…"
+        status.set(stage[0])
         current_angle = angle[0]
         def work():
             try:
                 if is_stock:
-                    items = [stock_model_preview(model.model_path,roots,current_angle,stock_cache)]
+                    items = [stock_model_preview(model.model_path, roots, current_angle, stock_cache,
+                                                 progress=lambda message: results.put(("progress", message)))]
                 else:
                     items = procedural_previews(identifier,center,world_name,current_angle)
-                results.put((items,None))
+                results.put(("done", (items, None)))
             except Exception as exc:
-                results.put(([],str(exc)))
+                results.put(("done", ([], str(exc))))
         threading.Thread(target=work,daemon=True,name="building-preset-preview").start()
 
     def poll():
         if closed[0]:
             return
         try:
-            items,error = results.get_nowait()
+            kind, payload = results.get_nowait()
         except queue.Empty:
+            if busy[0]:
+                elapsed = int(time.monotonic() - started_at[0])
+                status.set(f"{stage[0]}  ({elapsed}s elapsed; Close remains available)")
+            win.after(100,poll)
+            return
+        if kind == "progress":
+            stage[0] = payload
+            status.set(stage[0])
             win.after(60,poll)
             return
+        items, error = payload
         busy[0] = False
         picker.configure(state="readonly")
         is_stock = ids[picker.current()] in stock_ids
@@ -345,6 +430,5 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
     picker.bind("<<ComboboxSelected>>",choose)
     model_picker.bind("<<ComboboxSelected>>",lambda _event:start())
     win.protocol("WM_DELETE_WINDOW",close)
-    win.grab_set()
     win.after(60,poll)
     choose()
