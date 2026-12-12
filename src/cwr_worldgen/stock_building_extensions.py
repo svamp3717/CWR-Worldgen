@@ -13,6 +13,10 @@ from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 import json
+import os
+import re
+import sys
+import warnings
 from typing import Iterable, Mapping, Sequence
 
 from .model import WorldObject
@@ -362,6 +366,100 @@ _STOCK_CATALOGUE_BY_PRESET = {
 }
 
 
+def custom_building_preset_dir() -> Path:
+    """Use the same writable application base as GUI builds, never _MEIPASS."""
+    configured = os.environ.get("CWR_WORLDGEN_BUILDING_PRESETS_DIR")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        exe = Path(sys.executable).resolve()
+        base = exe.parent
+        if sys.platform == "darwin" and base.name == "MacOS" and base.parent.name == "Contents":
+            base = exe.parents[3]
+    else:
+        base = Path.cwd().resolve()
+    return base / "building_presets"
+
+
+def discover_custom_building_presets(directory: Path, builtin_paths, builtin_options):
+    """Overlay validated catalogues by filename and register additional files.
+
+    Keep built-in IDs stable for saved profiles, and derive custom IDs solely
+    from filenames (including a digest to avoid slug collisions). Invalid files
+    are reported, not allowed to prevent the rest of the application starting.
+    """
+    paths = dict(builtin_paths)
+    options = dict(builtin_options)
+    builtin_names = {path.name.casefold(): identifier for identifier, path in paths.items()}
+    messages = []
+    external_ids = set()
+    seen = set()
+    try:
+        files = sorted(directory.iterdir(), key=lambda path: (path.name.casefold(), path.name)) if directory.is_dir() else ()
+    except OSError as exc:
+        return paths, tuple(options.items()), frozenset(), (str(exc),)
+    for path in files:
+        if path.suffix.casefold() != ".json" or not path.is_file():
+            continue
+        filename = path.name.casefold()
+        if filename in seen:
+            messages.append(f"{path.name}: duplicate filename (case-insensitive); ignored")
+            continue
+        seen.add(filename)
+        try:
+            document = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(document, Mapping) or not isinstance(document.get("models"), list):
+                raise ValueError("expected a building catalogue containing a models list")
+            # Validate with the exact reader used by the placement engine.
+            stock._load_catalogue_file(path)
+            identifier = builtin_names.get(filename)
+            if identifier is None:
+                slug = re.sub(r"[^a-z0-9]+", "-", path.stem.casefold()).strip("-") or "preset"
+                identifier = f"stock-custom-{slug}-{sha256(filename.encode('utf-8')).hexdigest()[:10]}"
+            label = str(document.get("display_name", "") or "").strip()
+            fallback = options.get(identifier, path.stem)
+            label = label or fallback
+            if identifier not in builtin_paths:
+                label += " (Custom)"
+            if any(other != identifier and other_label == label for other, other_label in options.items()):
+                label += f" [{path.name}]"
+            paths[identifier] = path
+            options[identifier] = label
+            external_ids.add(identifier)
+        except (OSError, ValueError, TypeError, RuntimeError, OverflowError) as exc:
+            messages.append(f"{path.name}: {exc}")
+    return paths, tuple(options.items()), frozenset(external_ids), tuple(messages)
+
+
+_BUILTIN_STOCK_CATALOGUE_BY_PRESET = dict(_STOCK_CATALOGUE_BY_PRESET)
+_BUILTIN_STOCK_BUILDING_OPTIONS = STOCK_BUILDING_OPTIONS
+(
+    _STOCK_CATALOGUE_BY_PRESET,
+    STOCK_BUILDING_OPTIONS,
+    _EXTERNAL_STOCK_PRESETS,
+    CUSTOM_PRESET_WARNINGS,
+) = discover_custom_building_presets(
+    custom_building_preset_dir(), _BUILTIN_STOCK_CATALOGUE_BY_PRESET, _BUILTIN_STOCK_BUILDING_OPTIONS,
+)
+STOCK_BUILDING_PRESETS = tuple(identifier for identifier, _label in STOCK_BUILDING_OPTIONS)
+_ACCEPTED_STOCK_BUILDING_PRESETS = (*STOCK_BUILDING_PRESETS, *_LEGACY_COMBINED_PRESET_EXPANSIONS)
+for _warning in CUSTOM_PRESET_WARNINGS:
+    warnings.warn(f"Custom building preset ignored: {_warning}", RuntimeWarning)
+
+
+def stock_catalogue_reference(identifier: str) -> str:
+    """Portable manifest reference that distinguishes local from bundled JSONs."""
+    prefix = "building_presets" if identifier in _EXTERNAL_STOCK_PRESETS else "data"
+    return f"{prefix}/{_STOCK_CATALOGUE_BY_PRESET[identifier].name}"
+
+
+def external_stock_catalogue_hashes(presets: Sequence[str]) -> dict[str, str]:
+    return {
+        identifier: sha256(_STOCK_CATALOGUE_BY_PRESET[identifier].read_bytes()).hexdigest()
+        for identifier in presets if identifier in _EXTERNAL_STOCK_PRESETS
+    }
+
+
 def _expand_stock_identifier(identifier: str) -> tuple[str, ...]:
     if identifier in _LEGACY_COMBINED_PRESET_EXPANSIONS:
         return _LEGACY_COMBINED_PRESET_EXPANSIONS[identifier]
@@ -703,9 +801,11 @@ def _install_library_presets() -> None:
                 getattr(self, "ground_texture_profile", "generated") or "generated"
             ),
             "selected_building_jsons": [
-                f"data/{_STOCK_CATALOGUE_BY_PRESET[preset].name}"
+                stock_catalogue_reference(preset)
                 for preset in selected_sources
             ],
+            **({"external_building_catalogue_sha256": external_stock_catalogue_hashes(selected_sources)}
+               if any(preset in _EXTERNAL_STOCK_PRESETS for preset in selected_sources) else {}),
             "generated_models": 0,
             "generated_variants": 0,
             "stock_models": len(records),
@@ -1365,6 +1465,13 @@ def _install_grounding() -> None:
             preset = spec.get("house_style_preset") if isinstance(spec, Mapping) else None
             if is_stock_building_preset(preset):
                 namespace = STOCK_PLACEMENT_CACHE_NAMESPACE
+        if namespace == STOCK_PLACEMENT_CACHE_NAMESPACE and _EXTERNAL_STOCK_PRESETS:
+            spec = payload.get("spec") if isinstance(payload, Mapping) else None
+            preset = spec.get("house_style_preset") if isinstance(spec, Mapping) else None
+            from .multi_building_presets import building_preset_ids
+            fingerprints = external_stock_catalogue_hashes(building_preset_ids(preset))
+            if fingerprints:
+                payload = {**payload, "external_building_catalogue_sha256": fingerprints}
         return original_cache_key(namespace, payload)
 
     generator.cache_key = cache_key_with_stock_grounding
