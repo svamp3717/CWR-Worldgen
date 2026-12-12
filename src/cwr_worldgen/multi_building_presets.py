@@ -865,6 +865,28 @@ def _install_gui() -> None:
                     pady=(4, 0),
                 )
 
+            def _install_building_preset_preview_button(self) -> None:
+                labels = _find_widgets_by_text(self, "Building presets")
+                if not labels:
+                    return
+                label = labels[0]
+                parent = label.master
+                row = stock_ext._building_preset_grid_row(label) + 4
+                gui.ttk.Button(
+                    parent, text="Preview building presets…",
+                    command=self._open_building_preset_preview,
+                ).grid(row=row, column=1, sticky="w", pady=(6, 0))
+
+            def _open_building_preset_preview(self) -> None:
+                from .building_preset_preview import open_building_preset_preview
+
+                open_building_preset_preview(
+                    self,
+                    (*stock_ext.STOCK_BUILDING_OPTIONS, *procedural_options),
+                    self._all_selected_building_presets(),
+                    stock_ext.STOCK_BUILDING_PRESETS,
+                )
+
             def _apply_encoded_selection(self, raw_value: object) -> None:
                 try:
                     selected = building_preset_ids(raw_value)
@@ -981,6 +1003,7 @@ def _install_gui() -> None:
                 )
                 self._normalise_building_preset_heading()
                 self._install_procedural_building_checkboxes()
+                self._install_building_preset_preview_button()
                 self._apply_encoded_selection(raw)
                 self._building_preset_controls_ready = True
 
