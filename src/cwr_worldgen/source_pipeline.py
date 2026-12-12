@@ -1033,7 +1033,8 @@ def fetch_sources(spec: SourceFetchSpec) -> FrozenSourceBundle:
     mapillary_document = None
     original_osm_path = None
     if spec.mapillary_enabled:
-        from .mapillary import fetch_points
+        from .mapillary import fetch_points, read_model_overrides
+        model_overrides = read_model_overrides()
         report_progress(37, "Fetching Mapillary street furniture (no signage or manholes)")
         features, mapillary_document = fetch_points(
             bbox, osm_document, root.parent / ".cwr-worldgen-cache" / "mapillary",
@@ -1042,7 +1043,8 @@ def fetch_sources(spec: SourceFetchSpec) -> FrozenSourceBundle:
         original_osm_path = osm_json_path
         osm_json_path = osm_dir / "worldgen-input.json"
         _write_text_atomic(osm_json_path, json.dumps(
-            {**osm_document, "cwr_mapillary_points": features}, separators=(",", ":"), sort_keys=True,
+            {**osm_document, "cwr_mapillary_points": features,
+             "cwr_mapillary_models": model_overrides}, separators=(",", ":"), sort_keys=True,
         ) + "\n")
         report_progress(37, f"Mapillary {mapillary_document['status']}: {len(features):,} detected objects")
 
@@ -1574,6 +1576,10 @@ def _copy_provenance(bundle: FrozenSourceBundle, result: BuildResult) -> tuple[P
     shutil.copyfile(bundle.dem_attribution_path, runtime_root / "DEM-ATTRIBUTION.txt")
     shutil.copyfile(bundle.osm_attribution_path, result.output_dir / "OSM-ATTRIBUTION.txt")
     shutil.copyfile(bundle.dem_attribution_path, result.output_dir / "DEM-ATTRIBUTION.txt")
+    mapillary_attribution = bundle.root / "attribution" / "MAPILLARY-ATTRIBUTION.txt"
+    if mapillary_attribution.is_file():
+        shutil.copyfile(mapillary_attribution, runtime_root / "MAPILLARY-ATTRIBUTION.txt")
+        shutil.copyfile(mapillary_attribution, result.output_dir / "MAPILLARY-ATTRIBUTION.txt")
     return provenance_path, source_validation_path
 
 
