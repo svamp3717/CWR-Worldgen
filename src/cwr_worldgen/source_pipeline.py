@@ -98,12 +98,13 @@ class SourceFetchSpec:
     replace_selection: bool = False
     reference_map: bool = False
     overture_buildings_enabled: bool = True
-    mapillary_enabled: bool = False
     dem_provider: str = "dem-stitcher"
     dem_name: str = "glo_30"
     overpass_urls: tuple[str, ...] = DEFAULT_OVERPASS_URLS
     overpass_timeout_seconds: int = 240
     hgt_url_templates: tuple[str, ...] = DEFAULT_HGT_URL_TEMPLATES
+    mapillary_enabled: bool = False
+    mapillary_refresh_tiles: bool = False
 
     @property
     def world_size(self) -> float:
@@ -115,6 +116,8 @@ class SourceFetchSpec:
             raise ValueError("specify exactly one of map_url, center, or bbox")
         if self.replace_selection and not self.refresh:
             raise ValueError("replace_selection requires refresh=True")
+        if self.mapillary_refresh_tiles and not self.mapillary_enabled:
+            raise ValueError("refreshing Mapillary tiles requires Mapillary to be enabled")
         if self.cells < 16 or self.cells > 2048 or self.cells & (self.cells - 1):
             raise ValueError("cells must be a power of two between 16 and 2048")
         if not math.isfinite(self.cell_size) or self.cell_size <= 0:
@@ -996,6 +999,8 @@ def fetch_sources(spec: SourceFetchSpec) -> FrozenSourceBundle:
         document = _manifest_json(manifest_path)
         if not _source_selection_matches(document, bbox, spec):
             raise ValueError("source directory already contains a different selection; use another directory or --refresh")
+        if spec.mapillary_refresh_tiles:
+            raise ValueError("Refreshing Mapillary tiles requires source refresh for an existing snapshot")
         if spec.mapillary_enabled and not isinstance(document.get("mapillary"), Mapping):
             raise ValueError("Existing source has no Mapillary snapshot; enable source refresh to fetch it")
         report_progress(4, "Selection matches existing bundle; validating local files")
@@ -1038,7 +1043,7 @@ def fetch_sources(spec: SourceFetchSpec) -> FrozenSourceBundle:
         report_progress(37, "Fetching Mapillary street furniture (no signage or manholes)")
         features, mapillary_document = fetch_points(
             bbox, osm_document, root.parent / ".cwr-worldgen-cache" / "mapillary",
-            refresh=spec.refresh, progress=lambda message: report_progress(37, message),
+            refresh=spec.mapillary_refresh_tiles, progress=lambda message: report_progress(37, message),
         )
         original_osm_path = osm_json_path
         osm_json_path = osm_dir / "worldgen-input.json"
