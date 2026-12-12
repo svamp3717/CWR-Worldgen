@@ -18,6 +18,8 @@ from cwr_worldgen.building_preset_preview import (
     sample_key,
     stock_preview_models,
     stock_preview_groups,
+    stock_models_for_placement,
+    procedural_context_samples,
     _preview_asset_record,
     stock_model_preview,
     MissingPreviewAssetError,
@@ -111,6 +113,37 @@ class BuildingPresetPreviewTests(unittest.TestCase):
             {m.model_path for members in groups.values() for m in members},
             {m.model_path for m in models},
         )
+
+    def test_stock_placement_filters_use_exact_catalogue_labels(self):
+        rural = SimpleNamespace(placement="Rural")
+        urban = SimpleNamespace(placement="Urban")
+        both = SimpleNamespace(placement="Both")
+        unspecified = SimpleNamespace(placement="")
+        models = (rural, urban, both, unspecified)
+        self.assertEqual(stock_models_for_placement(models, "Rural"), (rural,))
+        self.assertEqual(stock_models_for_placement(models, "Urban"), (urban,))
+        self.assertEqual(stock_models_for_placement(models, "Both"), (both,))
+        self.assertEqual(stock_models_for_placement(models, "All placements"), models)
+
+    def test_procedural_placement_uses_real_settlement_contexts(self):
+        for sample in SAMPLES:
+            rural, urban = procedural_context_samples(sample, "Both")
+            self.assertEqual(rural[-1], "rural")
+            self.assertEqual(urban[-1], sample[-1] if sample[-1] in {"town", "city"} else "town")
+            self.assertEqual(rural[1:4], urban[1:4])
+            self.assertEqual(procedural_context_samples(sample, "Rural"), (rural,))
+            self.assertEqual(procedural_context_samples(sample, "Urban"), (urban,))
+        with self.assertRaises(ValueError):
+            procedural_context_samples(SAMPLES[0], "invalid")
+
+    def test_both_procedural_placement_renders_two_labelled_variants(self):
+        sample = PROCEDURAL_GROUPS["Residential"][0]
+        previews = procedural_previews(
+            "procedural-auto", (59.8586, 17.6389),
+            samples=procedural_context_samples(sample, "Both"),
+        )
+        self.assertEqual([p.label for p in previews],
+                         ["Rural house (Rural)", "Rural house (Urban)"])
 
     def test_exact_lookup_does_not_request_full_archive_fallback(self):
         with TemporaryDirectory() as tmp:
