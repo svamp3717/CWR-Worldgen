@@ -171,20 +171,32 @@ def render_mesh(points, faces, textures, *, size=(300, 240), azimuth=35.0) -> Im
 
 def procedural_previews(identifier: str, center: tuple[float,float], world_name="preview",
                         azimuth=35.0, *, samples=None):
+    from .osm_house_modeler_texture_bridge import (
+        modeler_wall_texture_image, modeler_front_texture_image,
+        modeler_roof_texture_image, modeler_foundation_texture_image,
+        modeler_open_wall_texture_image,
+    )
+
     results = []
     for sample in SAMPLES if samples is None else samples:
         key = sample_key(identifier, center, sample, world_name)
         token = key.texture_style_token or key.regional_style
         roof_token = f"{key.roof_style}|{key.roof_material}|{','.join(key.colour_palette[:4])}"
         textures = {
-            "wall": pb._wall_texture_image(key.family, 128, token, key.texture_variant),
-            "front": pb._front_texture_image(key.family, 128, token, key.texture_variant, key.outbuilding_kind),
-            "roof": pb._roof_texture_image(roof_token, 128, key.texture_variant),
-            "foundation": pb._foundation_texture_image(128),
+            "wall": modeler_wall_texture_image(key.family, size=128, regional_style=token, texture_variant=key.texture_variant),
+            "front": modeler_front_texture_image(key.family, size=128, regional_style=token, texture_variant=key.texture_variant, outbuilding_kind=key.outbuilding_kind),
+            "roof": modeler_roof_texture_image(roof_token, size=128, texture_variant=key.texture_variant),
+            "foundation": modeler_foundation_texture_image(128),
         }
+        plain_wall = None
+        if key.family in pb._GROUND_FLOOR_ONLY_FACADE_FAMILIES or key.family == "church" or key.family in pb._PAINTED_WINDOW_FAMILIES:
+            plain_wall = "plain_wall"
+            textures[plain_wall] = modeler_open_wall_texture_image(
+                key.family, size=128, regional_style=token, texture_variant=key.texture_variant,
+            )
         lod = pb._visual_lod(key, "wall", "roof", key.roof_pitch_degrees or 35.0,
                             front_texture="front", foundation_texture="foundation",
-                            foundation_depth=key.foundation_depth_m)
+                            foundation_depth=key.foundation_depth_m, plain_wall_texture=plain_wall)
         image = render_mesh(lod.points,lod.faces,textures,azimuth=azimuth)
         detail = f"{key.width_m:g} × {key.length_m:g} m · {key.roof_style} roof"
         if key.wall_material:
