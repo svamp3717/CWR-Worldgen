@@ -380,6 +380,7 @@ def _add_fetch_source_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.set_defaults(overture_buildings_enabled=True)
     parser.add_argument("--mapillary", action="store_true", help="download Mapillary point features; token from MAPILLARY_ACCESS_TOKEN environment variable")
+    parser.add_argument("--refresh-mapillary-tiles", action="store_true", help="redownload previously cached Mapillary tiles")
     parser.add_argument("--dem-provider", choices=("dem-stitcher", "hgt"), default="dem-stitcher")
     parser.add_argument("--dem-name", default="glo_30", help="dem-stitcher dataset shortname")
     parser.add_argument("--overpass-url", action="append", default=[], help="Overpass interpreter endpoint; repeatable")
@@ -865,6 +866,7 @@ def main(argv: list[str] | None = None) -> int:
                 reference_map=args.reference_map,
                 overture_buildings_enabled=args.overture_buildings_enabled,
                 mapillary_enabled=args.mapillary,
+                mapillary_refresh_tiles=args.refresh_mapillary_tiles,
                 dem_provider=args.dem_provider,
                 dem_name=args.dem_name,
                 overpass_urls=overpass_urls,
