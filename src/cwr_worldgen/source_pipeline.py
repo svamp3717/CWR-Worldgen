@@ -103,6 +103,8 @@ class SourceFetchSpec:
     overpass_urls: tuple[str, ...] = DEFAULT_OVERPASS_URLS
     overpass_timeout_seconds: int = 240
     hgt_url_templates: tuple[str, ...] = DEFAULT_HGT_URL_TEMPLATES
+    mapillary_enabled: bool = False
+    mapillary_refresh_tiles: bool = False
 
     @property
     def world_size(self) -> float:
@@ -114,6 +116,8 @@ class SourceFetchSpec:
             raise ValueError("specify exactly one of map_url, center, or bbox")
         if self.replace_selection and not self.refresh:
             raise ValueError("replace_selection requires refresh=True")
+        if self.mapillary_refresh_tiles and not self.mapillary_enabled:
+            raise ValueError("refreshing Mapillary tiles requires Mapillary to be enabled")
         if self.cells < 16 or self.cells > 2048 or self.cells & (self.cells - 1):
             raise ValueError("cells must be a power of two between 16 and 2048")
         if not math.isfinite(self.cell_size) or self.cell_size <= 0:
@@ -995,6 +999,10 @@ def fetch_sources(spec: SourceFetchSpec) -> FrozenSourceBundle:
         document = _manifest_json(manifest_path)
         if not _source_selection_matches(document, bbox, spec):
             raise ValueError("source directory already contains a different selection; use another directory or --refresh")
+        if spec.mapillary_refresh_tiles:
+            raise ValueError("Refreshing Mapillary tiles requires source refresh for an existing snapshot")
+        if spec.mapillary_enabled and not isinstance(document.get("mapillary"), Mapping):
+            raise ValueError("Existing source has no Mapillary snapshot; enable source refresh to fetch it")
         report_progress(4, "Selection matches existing bundle; validating local files")
         result = validate_source_bundle(
             root,
@@ -1025,6 +1033,25 @@ def fetch_sources(spec: SourceFetchSpec) -> FrozenSourceBundle:
     osm_document = json.loads(osm_json_path.read_text(encoding="utf-8"))
     element_count = len(osm_document["elements"])
     report_progress(37, f"Frozen OpenStreetMap snapshot contains {element_count:,} elements")
+
+    # Retain original Overpass bytes and freeze the separate enriched input.
+    mapillary_document = None
+    original_osm_path = None
+    if spec.mapillary_enabled:
+        from .mapillary import fetch_points, read_model_overrides
+        model_overrides = read_model_overrides()
+        report_progress(37, "Fetching Mapillary street furniture (no signage or manholes)")
+        features, mapillary_document = fetch_points(
+            bbox, osm_document, root.parent / ".cwr-worldgen-cache" / "mapillary",
+            refresh=spec.mapillary_refresh_tiles, progress=lambda message: report_progress(37, message),
+        )
+        original_osm_path = osm_json_path
+        osm_json_path = osm_dir / "worldgen-input.json"
+        _write_text_atomic(osm_json_path, json.dumps(
+            {**osm_document, "cwr_mapillary_points": features,
+             "cwr_mapillary_models": model_overrides}, separators=(",", ":"), sort_keys=True,
+        ) + "\n")
+        report_progress(37, f"Mapillary {mapillary_document['status']}: {len(features):,} detected objects")
 
     overture_buildings_path: Path | None = None
     overture_document: dict[str, Any] = {
@@ -1137,6 +1164,12 @@ def fetch_sources(spec: SourceFetchSpec) -> FrozenSourceBundle:
     if overture_buildings_path is not None:
         frozen_paths.append(overture_buildings_path)
 
+    mapillary_attribution_path = None
+    if mapillary_document is not None:
+        mapillary_attribution_path = root / "attribution" / "MAPILLARY-ATTRIBUTION.txt"
+        _write_text_atomic(mapillary_attribution_path, "Street furniture point data: Mapillary (https://www.mapillary.com/).\n")
+        frozen_paths.extend((original_osm_path, mapillary_attribution_path))
+
     hash_cache: dict[Path, str] = {}
     for record in raw_elevation:
         record_path = (root / record["path"]).resolve()
@@ -1177,6 +1210,7 @@ def fetch_sources(spec: SourceFetchSpec) -> FrozenSourceBundle:
             "element_count": element_count,
             "raw_json_sha256": file_hash(osm_json_path),
             "query_sha256": file_hash(query_path),
+            **({"original_overpass_json": _relative(root, original_osm_path)} if original_osm_path is not None else {}),
         },
         "elevation": {
             "provider": spec.dem_provider,
@@ -1191,10 +1225,12 @@ def fetch_sources(spec: SourceFetchSpec) -> FrozenSourceBundle:
             "resampling": resampling,
         },
         "overture": overture_document,
+        **({"mapillary": mapillary_document} if mapillary_document is not None else {}),
         "reference_map": reference_document,
         "attribution": [
             _relative(root, osm_attribution_path),
             _relative(root, dem_attribution_path),
+            *([_relative(root, mapillary_attribution_path)] if mapillary_attribution_path is not None else []),
         ],
         "files": files,
     }
@@ -1411,6 +1447,8 @@ def regrid_sources(spec: SourceRegridSpec) -> FrozenSourceBundle:
             *attribution_paths,
             *(stage / str(record["path"]) for record in raw_elevation),
         ]
+        if isinstance(osm.get("original_overpass_json"), str):
+            frozen_paths.append(_copy_frozen_file(source_root, stage, osm["original_overpass_json"]))
         if reference_map_path is not None:
             frozen_paths.append(reference_map_path)
         if overture_buildings_path is not None:
@@ -1451,6 +1489,7 @@ def regrid_sources(spec: SourceRegridSpec) -> FrozenSourceBundle:
                 "resampling": resampling,
             },
             "overture": overture_document,
+            **({"mapillary": source_manifest["mapillary"]} if "mapillary" in source_manifest else {}),
             "reference_map": reference_document,
             "attribution": [_relative(stage, path) for path in attribution_paths],
             "files": files,
@@ -1542,6 +1581,10 @@ def _copy_provenance(bundle: FrozenSourceBundle, result: BuildResult) -> tuple[P
     shutil.copyfile(bundle.dem_attribution_path, runtime_root / "DEM-ATTRIBUTION.txt")
     shutil.copyfile(bundle.osm_attribution_path, result.output_dir / "OSM-ATTRIBUTION.txt")
     shutil.copyfile(bundle.dem_attribution_path, result.output_dir / "DEM-ATTRIBUTION.txt")
+    mapillary_attribution = bundle.root / "attribution" / "MAPILLARY-ATTRIBUTION.txt"
+    if mapillary_attribution.is_file():
+        shutil.copyfile(mapillary_attribution, runtime_root / "MAPILLARY-ATTRIBUTION.txt")
+        shutil.copyfile(mapillary_attribution, result.output_dir / "MAPILLARY-ATTRIBUTION.txt")
     return provenance_path, source_validation_path
 
 

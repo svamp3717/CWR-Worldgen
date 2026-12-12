@@ -80,6 +80,14 @@ _REQUIRED_FILES = (
     "surface-areas.geojson",
     "rural-vegetation.geojson",
 )
+_MAPPED_FURNITURE_FILE = "mapped-street-furniture.geojson"
+
+
+def _layer_files(manifest):
+    # Optional layer so old normalized bundles and OSM-only builds remain valid.
+    files = manifest.get("files", {})
+    return (*_REQUIRED_FILES, _MAPPED_FURNITURE_FILE) if _MAPPED_FURNITURE_FILE in files else _REQUIRED_FILES
+
 
 _MAJOR_HIGHWAYS = {
     "motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
@@ -1759,7 +1767,7 @@ def _normalized_bundle_from_validated_manifest(
         raise ValueError("normalized feature counts are missing")
     counts = {str(key): int(value) for key, value in raw_counts.items()}
 
-    files = {filename: root / filename for filename in _REQUIRED_FILES}
+    files = {filename: root / filename for filename in _layer_files(manifest)}
     missing = [
         filename
         for filename, file_path in files.items()
@@ -1846,6 +1854,12 @@ def normalize_source_bundle(
 
     projection = BboxProjection.create(source.bbox, source.cells * source.cell_size)
     boundary = box(0.0, 0.0, projection.world_size, projection.world_size)
+    from .osm import _mapped_furniture_features
+    mapped_furniture = []
+    for feature in _mapped_furniture_features(raw_document):
+        x, z = projection.to_world(feature.point)
+        if 0 <= x <= projection.world_size and 0 <= z <= projection.world_size:
+            mapped_furniture.append((Point(x, z), {**feature.tags, "source_id": feature.osm_key}))
 
     progress(13, "Normalizing and snapping road geometry")
     roads = _normalize_roads(
@@ -2408,11 +2422,18 @@ def normalize_source_bundle(
             "surface-areas.geojson": ("surface-areas", surface_area_documents),
             "rural-vegetation.geojson": ("rural-vegetation", rural_documents),
         }
+        if "cwr_mapillary_points" in raw_document:
+            local_collections[_MAPPED_FURNITURE_FILE] = mapped_furniture
+            collections[_MAPPED_FURNITURE_FILE] = (
+                "mapped-street-furniture",
+                [_feature(point, properties, projection, spec.coordinate_precision)
+                 for point, properties in mapped_furniture],
+            )
         for filename, (name, features) in collections.items():
             _write_geojson(temporary_root / filename, name, features, source)
 
         counts = {filename.removesuffix(".geojson"): len(features) for filename, (_, features) in collections.items()}
-        hashes = {filename: _sha256(temporary_root / filename) for filename in _REQUIRED_FILES}
+        hashes = {filename: _sha256(temporary_root / filename) for filename in collections}
         manifest = {
             "schema": NORMALIZED_SCHEMA,
             "schema_version": NORMALIZED_SCHEMA_VERSION,
@@ -2488,7 +2509,8 @@ def validate_normalized_bundle(
     feature_cache: dict[str, list[tuple[Any, Mapping[str, Any]]]] = {}
     using_precomputed = _precomputed_local_features is not None
     report(8, "Verifying normalized layer files and feature counts")
-    for file_index, filename in enumerate(_REQUIRED_FILES, start=1):
+    layer_files = _layer_files(document)
+    for file_index, filename in enumerate(layer_files, start=1):
         path = root / filename
         files[filename] = path
         expected = file_hashes.get(filename) if isinstance(file_hashes, Mapping) else None
@@ -2537,7 +2559,7 @@ def validate_normalized_bundle(
         feature_cache[filename] = parsed
         expected_count = counts.get(filename.removesuffix(".geojson")) if isinstance(counts, Mapping) else None
         checks.append((f"GeoJSON {filename}", valid and expected_count == geometry_count, detail))
-        report(8 + int(file_index * 32 / len(_REQUIRED_FILES)), f"Verified normalized layer {file_index}/{len(_REQUIRED_FILES)}: {filename}")
+        report(8 + int(file_index * 32 / len(layer_files)), f"Verified normalized layer {file_index}/{len(layer_files)}: {filename}")
 
     if bbox_ok and world_size > 0 and math.isfinite(world_size):
         projection = BboxProjection.create(bbox, world_size)  # type: ignore[arg-type]
@@ -3001,6 +3023,26 @@ def _parse_normalized_dataset(bundle: NormalizedBundle) -> OsmDataset:
                 tags["landuse" if kind in {"orchard", "vineyard"} else "natural"] = kind
                 rural_vegetation.append(OsmPolygonFeature(f"normalized/{properties.get('rural_id', len(rural_vegetation)+1)}", tags, polygons))
 
+    mapped_furniture: list[OsmPointFeature] = []
+    if _MAPPED_FURNITURE_FILE in bundle.files:
+        from .mapillary import POINT_CLASSES
+        for feature in _geojson_features(bundle.files[_MAPPED_FURNITURE_FILE]):
+            geometry = shape(feature["geometry"])
+            properties = _properties(feature)
+            kind, source = properties.get("kind"), properties.get("source")
+            if not isinstance(geometry, Point) or kind not in POINT_CLASSES.values() or source not in {"osm", "mapillary"}:
+                continue
+            tags = {"kind": kind, "source": source}
+            if properties.get("model"):
+                tags["model"] = str(properties["model"])
+            mapped_furniture.append(OsmPointFeature(
+                str(properties.get("source_id", f"normalized/furniture/{len(mapped_furniture)}")),
+                tags, (geometry.y, geometry.x),
+            ))
+        mapped_furniture.sort(key=lambda feature: (
+            feature.tags["source"] != "osm", feature.tags["kind"], feature.osm_key,
+        ))
+
     return OsmDataset(
         source_generator="cwr-worldgen-normalized/1",
         element_count=sum(bundle.counts.values()),
@@ -3028,12 +3070,13 @@ def _parse_normalized_dataset(bundle: NormalizedBundle) -> OsmDataset:
         surface_areas=tuple(surface_areas),
         rural_vegetation=tuple(rural_vegetation),
         building_entrances=tuple(building_entrances),
+        mapped_street_furniture=tuple(mapped_furniture),
         normalized_fingerprint=bundle.normalized_fingerprint,
         parsed_cache_hit=False,
     )
 
 
-_PARSED_DATASET_CACHE_SCHEMA = 12
+_PARSED_DATASET_CACHE_SCHEMA = 13
 
 
 def load_normalized_dataset(

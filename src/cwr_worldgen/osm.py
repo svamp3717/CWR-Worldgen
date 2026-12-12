@@ -714,6 +714,7 @@ class OsmDataset:
     surface_areas: tuple[OsmPolygonFeature, ...] = ()
     rural_vegetation: tuple[OsmPolygonFeature, ...] = ()
     building_entrances: tuple[OsmPointFeature, ...] = ()
+    mapped_street_furniture: tuple[OsmPointFeature, ...] = ()
     normalized_fingerprint: str = ""
     parsed_cache_hit: bool = False
 
@@ -1113,6 +1114,10 @@ def build_overpass_query(bbox: tuple[float, float, float, float], *, timeout_sec
   node["natural"="tree"];
   nwr["aeroway"~"^(aerodrome|runway|taxiway|apron|helipad)$"];
   node["power"~"^(pole|tower)$"];
+  node["amenity"~"^(bench|waste_basket|waste_disposal|post_box|bicycle_parking|telephone)$"];
+  node["highway"="street_lamp"];
+  node["man_made"~"^(pole|street_cabinet)$"];
+  node["emergency"="fire_hydrant"];
   nwr["man_made"="water_tower"];
   nwr["natural"~"^(scrub|bare_rock|rock|scree)$"];
   nwr["natural"~"^(grassland|sand|beach|desert|dune)$"];
@@ -1510,6 +1515,7 @@ def parse_overpass_json(
         aeroway_lines=tuple(sorted(aeroway_lines, key=sort_key)),
         aeroway_areas=tuple(sorted(aeroway_areas, key=sort_key)),
         utility_points=tuple(sorted(utility_points, key=sort_key)),
+        mapped_street_furniture=tuple(_mapped_furniture_features(document)),
         surface_areas=tuple(sorted(surface_areas, key=sort_key)),
         rural_vegetation=tuple(sorted(rural_vegetation, key=sort_key)),
     )
@@ -1519,6 +1525,21 @@ def parse_overpass_json(
         f"{len(result.forests):,} forests"
     ))
     return result
+
+
+def _mapped_furniture_features(document):
+    from .mapillary import furniture_features
+    for row in furniture_features(document):
+        try:
+            lat, lon = float(row["lat"]), float(row["lon"])
+            if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+                continue
+        except (KeyError, ValueError, TypeError):
+            continue
+        tags = {"kind": row["kind"], "source": row["source"]}
+        if row.get("model"):
+            tags["model"] = str(row["model"])
+        yield OsmPointFeature(f"{row['source']}/street-furniture/{row['id']}", tags, (lat, lon))
 
 
 def road_is_supported(tags: Mapping[str, str], *, include_minor: bool) -> bool:
@@ -8316,6 +8337,87 @@ def generate_world_objects(
             clearance=STREET_FURNITURE_ROAD_CLEARANCE_METRES,
         )
 
+    # Place observed furniture before inferred furniture, using the same physical
+    # clearance rules and the final building supports. Native OSM utility poles
+    # remain in their original placement pass, and take priority over detections.
+    from .mapillary import PointIndex
+    mapped_index = PointIndex()
+    observed = getattr(dataset, "mapped_street_furniture", ())
+    mapped_models = {
+        "bench": STOCK_STREET_BENCH_MODELS,
+        "street_light": STOCK_STREET_LIGHT_MODELS,
+        "waste_bin": STOCK_STREET_BIN_MODELS,
+        "power_pole": STOCK_SETTLEMENT_UTILITY_POLE_MODELS,
+    }
+    mapped_footprints = {"bench": 0.9, "street_light": 0.55, "waste_bin": 0.5,
+                         "power_pole": 0.55, "pole": 0.4, "mailbox": 0.5,
+                         "bike_rack": 1.0, "fire_hydrant": 0.45,
+                         "junction_box": 0.8, "phone_booth": 0.9}
+    inferred_model_kinds = {
+        model.casefold(): kind for kind, models in mapped_models.items() for model in models
+    }
+    if street_furniture_enabled and observed:
+        for utility in dataset.utility_points:
+            if utility.tags.get("utility") == "power_pole":
+                px, pz = projection.to_world(utility.point)
+                mapped_index.add("power_pole", px, pz)
+        if building_placement_plans is None:
+            building_placement_plans, planned_truncated = plan_building_placements(
+                dataset, projection, raster, spec, building_asset_library
+            )
+            building_plans_truncated = building_plans_truncated or planned_truncated
+        mapped_support_index = _PolygonBucketIndex.from_polygons(tuple(
+            tuple(plan.support_polygon) for plan in building_placement_plans
+            if len(plan.support_polygon) >= 3
+        ))
+        for feature in observed:
+            if street_furniture_objects >= maximum_street_furniture_objects:
+                break
+            kind = feature.tags["kind"]
+            if kind == "power_pole" and feature.tags["source"] == "osm":
+                continue
+            models = ((feature.tags["model"],) if feature.tags.get("model") else
+                      mapped_models.get(kind, ()))
+            if not models:
+                continue
+            px, pz = projection.to_world(feature.point)
+            if not (0.5 <= px < spec.world_size - 0.5 and 0.5 <= pz < spec.world_size - 0.5):
+                continue
+            if mapped_index.near(kind, px, pz, 6.0 if feature.tags["source"] == "mapillary" else 0.8):
+                continue
+            footprint = mapped_footprints.get(kind, 0.8)
+            square = ((px-footprint, pz-footprint), (px+footprint, pz-footprint),
+                      (px+footprint, pz+footprint), (px-footprint, pz+footprint))
+            if (_mask_at(raster.water, spec.cells, spec.world_size, px, pz)
+                    or not street_detail_clear_of_roads(px, pz, footprint)
+                    or mapped_index.near(None, px, pz, footprint + 0.5)
+                    or any(_polygons_intersect(square, prior)
+                           for prior in mapped_support_index.candidates(square, padding=1.0))):
+                urban_detail_rejections += 1
+                continue
+            minimum, maximum = _square_elevation_extrema(
+                elevations, spec.cells, spec.cell_size, px, pz, footprint
+            )
+            if maximum - minimum > 2.5:
+                urban_detail_rejections += 1
+                continue
+            digest = hashlib.blake2s(feature.osm_key.encode("utf-8"), digest_size=4).digest()
+            model = models[int.from_bytes(digest, "little") % len(models)]
+            heading = nearest_road_heading(dataset, projection, px, pz)
+            if kind == "bench":
+                heading += 90.0
+            emit(WorldObject(next_id, model, px, maximum + 0.03, pz, heading % 360.0))
+            next_id += 1
+            street_furniture_objects += 1
+            street_light_objects += int(kind == "street_light")
+            street_bench_objects += int(kind == "bench")
+            street_bin_objects += int(kind == "waste_bin")
+            mapped_index.add(kind, px, pz)
+        progress(53, f"Observed street furniture: {street_furniture_objects:,} placed before inferred clutter")
+
+    def mapped_furniture_near(kind, x, z, distance):
+        return bool(observed) and mapped_index.near(kind, x, z, distance)
+
     settlement_place_centres: list[tuple[str, float, float, float]] = []
     for place in dataset.places:
         kind = place.tags.get("place", "").casefold()
@@ -8509,11 +8611,12 @@ def generate_world_objects(
                 _minimum, maximum = _square_elevation_extrema(
                     elevations, spec.cells, spec.cell_size, fx, fz, 0.9
                 )
-                lamp_model = _stock_street_light_model(feature.tags, identity)
-                emit(WorldObject(next_id, lamp_model, fx, maximum + STREET_FURNITURE_GROUND_CLEARANCE_METRES, fz, heading))
-                next_id += 1
-                street_furniture_objects += 1
-                street_light_objects += 1
+                if not mapped_furniture_near("street_light", fx, fz, 20.0) and not mapped_furniture_near(None, fx, fz, 1.5):
+                    lamp_model = _stock_street_light_model(feature.tags, identity)
+                    emit(WorldObject(next_id, lamp_model, fx, maximum + STREET_FURNITURE_GROUND_CLEARANCE_METRES, fz, heading))
+                    next_id += 1
+                    street_furniture_objects += 1
+                    street_light_objects += 1
 
                 # Benches and bins are much sparser than lights. Shift them
                 # along the sidewalk so they do not occupy exactly the same
@@ -8527,6 +8630,8 @@ def generate_world_objects(
                         and not _mask_at(raster.water, spec.cells, spec.world_size, bx, bz)
                         and not _mask_at(raster.buildings, spec.cells, spec.world_size, bx, bz)
                         and street_detail_clear_of_roads(bx, bz, 0.9)
+                        and not mapped_furniture_near("bench", bx, bz, 12.0)
+                        and not mapped_furniture_near(None, bx, bz, 2.0)
                     ):
                         _mn, bmax = _square_elevation_extrema(elevations, spec.cells, spec.cell_size, bx, bz, 1.8)
                         emit(WorldObject(next_id, STOCK_STREET_BENCH_MODELS[0], bx, bmax + 0.03, bz, (heading + 90.0) % 360.0))
@@ -8541,6 +8646,8 @@ def generate_world_objects(
                         and not _mask_at(raster.water, spec.cells, spec.world_size, qx, qz)
                         and not _mask_at(raster.buildings, spec.cells, spec.world_size, qx, qz)
                         and street_detail_clear_of_roads(qx, qz, 0.5)
+                        and not mapped_furniture_near("waste_bin", qx, qz, 10.0)
+                        and not mapped_furniture_near(None, qx, qz, 1.0)
                     ):
                         qy = _sample_elevation(elevations, spec.cells, spec.cell_size, qx, qz)
                         bin_model = STOCK_STREET_BIN_MODELS[digest[1] % len(STOCK_STREET_BIN_MODELS)]
@@ -8759,6 +8866,10 @@ def generate_world_objects(
             if street_furniture_objects >= maximum_street_furniture_objects:
                 return False
             road_segment = hedge_segment if hedge_segment is not None else line_segment
+            kind = inferred_model_kinds.get(model.casefold())
+            if (mapped_furniture_near(None, x, z, footprint + 0.8)
+                    or (kind is not None and mapped_furniture_near(kind, x, z, 15.0))):
+                return False
             if not prop_position_available(
                 x, z, footprint,
                 road_segment=road_segment,
