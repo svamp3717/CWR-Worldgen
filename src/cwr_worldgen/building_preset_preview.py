@@ -150,6 +150,34 @@ def stock_preview_models(identifier: str):
     return _load_stock_preset_models((identifier,))
 
 
+def stock_preview_groups(models):
+    """Use reviewed catalogue categories, with legacy family metadata as fallback.
+
+    Multi-category models appear in every applicable group, but only once in
+    the All buildings view. No asset lookup or rendering is needed to group.
+    """
+    groups = {}
+    seen = set()
+    for model in sorted(models, key=lambda model: model.model_path.casefold()):
+        path = model.model_path.replace("/", "\\").casefold()
+        if path in seen:
+            continue
+        seen.add(path)
+        labels = model.categories or tuple(family.replace("_", " ").title()
+                                            for family in model.families)
+        labels = tuple(dict.fromkeys(label.strip() for label in labels if label.strip()))
+        for label in labels or ("Uncategorized",):
+            groups.setdefault(label, []).append(model)
+
+    order = ("Residential", "Commercial", "Industrial", "Agricultural",
+             "Military", "Civic / Public", "Religious", "Infrastructure",
+             "Ruins", "Prop / Misc", "Uncategorized")
+    rank = {label.casefold(): index for index, label in enumerate(order)}
+    return {label: tuple(groups[label]) for label in sorted(
+        groups, key=lambda label: (rank.get(label.casefold(), len(order)), label.casefold())
+    )}
+
+
 def _stock_browser_modules():
     """Reuse the existing standalone P3D browser backend in source/frozen builds."""
     try:
@@ -297,13 +325,22 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
     center = owner._initial_map_selection()[0]
     world_name = str(owner.vars["name"].get() or "preview")
     status = tk.StringVar(win,value="")
-    model_picker = ttk.Combobox(win,state="disabled")
-    model_picker.grid(row=1,column=0,sticky="ew",padx=10)
+    browse = ttk.Frame(win, padding=(10, 0))
+    browse.grid(row=1, column=0, sticky="ew")
+    browse.columnconfigure(3, weight=1)
+    ttk.Label(browse, text="Category").grid(row=0, column=0, padx=(0, 6))
+    category_picker = ttk.Combobox(browse, state="disabled", width=25)
+    category_picker.grid(row=0, column=1, sticky="w", padx=(0, 12))
+    ttk.Label(browse, text="Building").grid(row=0, column=2, padx=(0, 6))
+    model_picker = ttk.Combobox(browse,state="disabled")
+    model_picker.grid(row=0,column=3,sticky="ew")
     ttk.Label(win,textvariable=status,wraplength=900,padding=8).grid(row=2,column=0,sticky="ew")
     gallery = ttk.Frame(win,padding=10)
     gallery.grid(row=3,column=0,sticky="nsew")
     photos = []
     models = []
+    groups = {}
+    category_ids = []
     results = queue.Queue()
     busy = [False]
     closed = [False]
@@ -338,6 +375,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
             return
         busy[0] = True
         picker.configure(state="disabled")
+        category_picker.configure(state="disabled")
         model_picker.configure(state="disabled")
         rotate.configure(state="disabled")
         show([])
@@ -377,6 +415,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         busy[0] = False
         picker.configure(state="readonly")
         is_stock = ids[picker.current()] in stock_ids
+        category_picker.configure(state="readonly" if is_stock and groups else "disabled")
         model_picker.configure(state="readonly" if is_stock and models else "disabled")
         rotate.configure(state="normal")
         if error:
@@ -391,29 +430,75 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
             )
         win.after(60,poll)
 
+    def choose_category(_event=None):
+        if busy[0] or closed[0]:
+            return
+        index = category_picker.current()
+        if not 0 <= index < len(category_ids):
+            return
+        category = category_ids[index]
+        models.clear()
+        if category is None:
+            unique = {}
+            for members in groups.values():
+                for model in members:
+                    unique.setdefault(model.model_path.replace("/", "\\").casefold(), model)
+            models.extend(unique.values())
+        else:
+            models.extend(groups[category])
+        model_picker.set("")
+        model_picker.configure(
+            values=[f"{m.model_path}  ·  {m.placement or 'Unspecified'}  ·  "
+                    f"{m.width_m:g} × {m.length_m:g} × {m.height_m:g} m" for m in models],
+            state="readonly" if models else "disabled",
+        )
+        if not models:
+            show([])
+            rotate.configure(state="disabled")
+            status.set("No buildings in this category.")
+            return
+        model_picker.current(0)
+        if not roots:
+            show([])
+            rotate.configure(state="disabled")
+            status.set("Add the game/mod folder under Utilities → Asset checker to render these local models.")
+            return
+        start()
+
     def choose(_event=None):
         models.clear()
+        groups.clear()
+        category_ids.clear()
         identifier = ids[picker.current()]
+        category_picker.set("")
+        category_picker.configure(values=(), state="disabled")
         model_picker.set("")
         model_picker.configure(values=(),state="disabled")
         if identifier in stock_ids:
             try:
-                models.extend(stock_preview_models(identifier))
+                groups.update(stock_preview_groups(stock_preview_models(identifier)))
             except (OSError,ValueError,RuntimeError) as exc:
                 show([])
                 status.set(str(exc))
                 return
-            model_picker.configure(
-                values=[f"{m.model_path}  ·  {m.width_m:g} × {m.length_m:g} × {m.height_m:g} m" for m in models],
+            if not groups:
+                show([])
+                status.set("This preset contains no catalogued buildings.")
+                return
+            category_ids.extend((None, *groups))
+            total = len({model.model_path.replace("/", "\\").casefold()
+                         for members in groups.values() for model in members})
+            category_picker.configure(
+                values=[f"All buildings ({total})",
+                        *(f"{label} ({len(members)})" for label, members in groups.items())],
                 state="readonly",
             )
-            if models:
-                model_picker.current(0)
-            if not roots:
-                show([])
-                rotate.configure(state="disabled")
-                status.set("Add the game/mod folder under Utilities → Asset checker to render these local models.")
-                return
+            # Start on real houses when available, rather than a random ruin.
+            initial_category = next((i for i, label in enumerate(category_ids)
+                                     if label and label.casefold() == "residential"), 0)
+            category_picker.current(initial_category)
+            choose_category()
+            return
         start()
 
     def turn():
@@ -428,6 +513,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
     rotate.grid(row=0,column=2,padx=8)
     ttk.Button(controls,text="Close",command=close).grid(row=0,column=3)
     picker.bind("<<ComboboxSelected>>",choose)
+    category_picker.bind("<<ComboboxSelected>>",choose_category)
     model_picker.bind("<<ComboboxSelected>>",lambda _event:start())
     win.protocol("WM_DELETE_WINDOW",close)
     win.after(60,poll)
