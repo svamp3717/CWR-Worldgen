@@ -41,7 +41,7 @@ CWR Worldgen builds its maps from several geographic sources.
 
 **Overture Maps** can optionally supplement OpenStreetMap building data. This is particularly useful in areas where OSM contains incomplete building coverage.
 
-**Mapillary street furniture (optional)** downloads detected point objects from [Mapillary](https://www.mapillary.com/), not street-level photos. Enable it under Appearance and enter a free API token from the [developer portal](https://www.mapillary.com/dashboard/developers). Tokens are session-only in the GUI; CLI users can set the `MAPILLARY_ACCESS_TOKEN` environment variable and pass `--mapillary` to `fetch-sources`.
+**Mapillary street furniture (optional)** downloads detected point objects from [Mapillary](https://www.mapillary.com/), not street-level photos. Enable it on page 1 (Choose map area), under Additional data sources, and enter a free API token from the [developer portal](https://www.mapillary.com/dashboard/developers). Tokens are session-only in the GUI; CLI users can set the `MAPILLARY_ACCESS_TOKEN` environment variable and pass `--mapillary` to `fetch-sources`.
 
 The point-only zoom-14 vector tiles are selected from mapped road corridors, clipped to the selected area, and cached outside the frozen bundle. Traffic signs, advertising/information/store signs, sign supports, road markings and manholes are excluded. Benches, streetlights, bins and utility poles use existing stock models by default. Other detected furniture (mailboxes, generic poles, bike racks, fire hydrants, junction boxes, phone booths, parking meters and cameras) can be placed when you supply a suitable addon P3D.
 
