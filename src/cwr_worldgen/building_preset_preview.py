@@ -31,6 +31,11 @@ class PreviewSample:
     label: str
     image: Image.Image
     detail: str
+    missing_assets: bool = False
+
+
+class MissingPreviewAssetError(ValueError):
+    """The selected stock/mod model could not be located in local assets."""
 
 
 def sample_key(identifier: str, center: tuple[float, float], sample, world_name: str = "preview"):
@@ -268,7 +273,7 @@ def stock_model_preview(model_path: str, roots: Sequence[Path], azimuth: float,
         progress("Locating selected P3D in game/mod assets…")
         record = _preview_asset_record(canonical, roots, cache_dir)
         if record is None:
-            raise ValueError("Model not found by exact lookup. Add its PBO or game/mod folder under Utilities → Asset checker.")
+            raise MissingPreviewAssetError("Model not found. Add its PBO or game/mod folder in Asset utilities.")
         item = catalog.BrowserAsset("model", record.path, record.source,
                                     record.size, record.dependencies)
         single = catalog.BrowserCatalogue(tuple(roots), (item,),
@@ -289,7 +294,7 @@ def stock_model_preview(model_path: str, roots: Sequence[Path], azimuth: float,
     note = "Local P3D model"
     if misses:
         note += " · some faces have unresolved textures" if hits else " · textures unavailable"
-    return PreviewSample(model_path, Image.fromarray(pixels), note)
+    return PreviewSample(model_path, Image.fromarray(pixels), note, missing_assets=bool(misses))
 
 
 def open_building_preset_preview(owner, options, selected, stock_ids):
@@ -317,11 +322,15 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
     angle = [35.0]
     stock_cache = {}
     from .gui import resolve_gui_path
-    root_values = list(owner.asset_roots)
-    game_folder = owner.vars.get("game_folder")
-    if game_folder is not None and str(game_folder.get()).strip():
-        root_values.append(str(game_folder.get()))
-    roots = tuple(dict.fromkeys(resolve_gui_path(root) for root in root_values if str(root).strip()))
+
+    def current_roots():
+        root_values = list(owner.asset_roots)
+        game_folder = owner.vars.get("game_folder")
+        if game_folder is not None and str(game_folder.get()).strip():
+            root_values.append(str(game_folder.get()))
+        return tuple(dict.fromkeys(resolve_gui_path(root) for root in root_values if str(root).strip()))
+
+    last_roots = [None]
     center = owner._initial_map_selection()[0]
     world_name = str(owner.vars["name"].get() or "preview")
     status = tk.StringVar(win,value="")
@@ -334,7 +343,23 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
     ttk.Label(browse, text="Building").grid(row=0, column=2, padx=(0, 6))
     model_picker = ttk.Combobox(browse,state="disabled")
     model_picker.grid(row=0,column=3,sticky="ew")
-    ttk.Label(win,textvariable=status,wraplength=900,padding=8).grid(row=2,column=0,sticky="ew")
+    status_row = ttk.Frame(win, padding=8)
+    status_row.grid(row=2, column=0, sticky="ew")
+    status_row.columnconfigure(0, weight=1)
+    ttk.Label(status_row, textvariable=status, wraplength=560).grid(row=0, column=0, sticky="w")
+    asset_button = ttk.Button(status_row, text="Open asset utilities…", command=owner._open_asset_tools)
+    asset_button.grid(row=0, column=1, padx=(8, 0))
+    asset_button.grid_remove()
+    retry_button = ttk.Button(status_row, text="Retry preview", command=lambda: retry())
+    retry_button.grid(row=0, column=2, padx=(6, 0))
+    retry_button.grid_remove()
+
+    def asset_actions(visible):
+        for button in (asset_button, retry_button):
+            if visible:
+                button.grid()
+            else:
+                button.grid_remove()
     gallery = ttk.Frame(win,padding=10)
     gallery.grid(row=3,column=0,sticky="nsew")
     photos = []
@@ -371,8 +396,19 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         identifier = ids[picker.current()]
         is_stock = identifier in stock_ids
         model = models[model_picker.current()] if is_stock and 0<=model_picker.current()<len(models) else None
-        if is_stock and (model is None or not roots):
+        if is_stock and model is None:
             return
+        roots = current_roots()
+        asset_actions(False)
+        if is_stock and not roots:
+            show([])
+            rotate.configure(state="disabled")
+            status.set("Add the game/mod folder or PBO in Asset utilities, then retry.")
+            asset_actions(True)
+            return
+        if roots != last_roots[0]:
+            stock_cache.clear()
+            last_roots[0] = roots
         busy[0] = True
         picker.configure(state="disabled")
         category_picker.configure(state="disabled")
@@ -392,7 +428,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
                     items = procedural_previews(identifier,center,world_name,current_angle)
                 results.put(("done", (items, None)))
             except Exception as exc:
-                results.put(("done", ([], str(exc))))
+                results.put(("done", ([], exc)))
         threading.Thread(target=work,daemon=True,name="building-preset-preview").start()
 
     def poll():
@@ -420,9 +456,14 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         rotate.configure(state="normal")
         if error:
             status.set(f"Preview unavailable: {error}")
+            asset_actions(is_stock and isinstance(error, MissingPreviewAssetError))
         else:
             show(items)
+            missing = is_stock and any(item.missing_assets for item in items)
+            asset_actions(missing)
             status.set(
+                "Some model textures are missing. Add the required assets in Asset utilities, then retry."
+                if missing else
                 "Actual local model; texture availability depends on the installed assets."
                 if is_stock else
                 "Representative procedural samples, using actual generated geometry and textures. "
@@ -437,6 +478,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
         if not 0 <= index < len(category_ids):
             return
         category = category_ids[index]
+        asset_actions(False)
         models.clear()
         if category is None:
             unique = {}
@@ -458,14 +500,10 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
             status.set("No buildings in this category.")
             return
         model_picker.current(0)
-        if not roots:
-            show([])
-            rotate.configure(state="disabled")
-            status.set("Add the game/mod folder under Utilities → Asset checker to render these local models.")
-            return
         start()
 
     def choose(_event=None):
+        asset_actions(False)
         models.clear()
         groups.clear()
         category_ids.clear()
@@ -499,6 +537,14 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
             category_picker.current(initial_category)
             choose_category()
             return
+        start()
+
+    def retry():
+        if busy[0] or closed[0]:
+            return
+        # Assets may have been added to an existing root. Drop negative texture
+        # results and decoded models even when the configured roots did not change.
+        stock_cache.clear()
         start()
 
     def turn():
