@@ -11,13 +11,15 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
+import json
 import math
+import os
 import queue
 import tempfile
 import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable
-from urllib import request
+from urllib import parse, request
 
 from PIL import Image, ImageTk
 
@@ -34,6 +36,51 @@ MAX_GENERATOR_CELLS = 2048
 OFP_CELL_SIZE_METRES = 25.0
 OSM_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 OSM_USER_AGENT = f"CWR-Worldgen/{__version__} interactive-area-picker"
+PHOTON_SEARCH_URL = "https://photon.komoot.io/api/"
+
+
+@dataclass(frozen=True, slots=True)
+class PlaceSearchResult:
+    label: str
+    latitude: float
+    longitude: float
+
+
+def search_places(query: str, *, endpoint: str | None = None) -> list[PlaceSearchResult]:
+    """Look up a user-submitted place using a configurable Photon endpoint."""
+    query = query.strip()
+    if not query:
+        return []
+    url = endpoint or os.environ.get("CWR_WORLDGEN_PHOTON_URL") or PHOTON_SEARCH_URL
+    separator = "&" if "?" in url else "?"
+    req = request.Request(
+        url + separator + parse.urlencode({"q": query, "limit": 8}),
+        headers={"User-Agent": OSM_USER_AGENT, "Accept": "application/json"},
+    )
+    with request.urlopen(req, timeout=12) as response:
+        payload = json.load(response)
+    results: list[PlaceSearchResult] = []
+    seen: set[PlaceSearchResult] = set()
+    for feature in payload.get("features", []):
+        try:
+            geometry = feature["geometry"]
+            if geometry["type"] != "Point":
+                continue
+            longitude, latitude = map(float, geometry["coordinates"][:2])
+            if not (-85.05112878 < latitude < 85.05112878 and -180 <= longitude <= 180):
+                continue
+            props = feature["properties"]
+            parts = [props.get(key) for key in ("name", "street", "housenumber", "district", "city", "state", "country")]
+            label = ", ".join(dict.fromkeys(str(part) for part in parts if part))
+            if not label:
+                label = f"{latitude:.5f}, {longitude:.5f}"
+            result = PlaceSearchResult(label, latitude, longitude)
+            if result not in seen:
+                seen.add(result)
+                results.append(result)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return results[:8]
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,6 +362,30 @@ class OsmAreaPicker(tk.Toplevel):
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cwr-osm-tile")
         self._closed = False
         self.tile_cache = self._tile_cache_dir()
+        self._search_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cwr-place-search")
+        self._search_queue: queue.Queue[tuple[str, list[PlaceSearchResult], str | None]] = queue.Queue()
+        self._search_cache: dict[str, list[PlaceSearchResult]] = {}
+        self._search_busy = False
+        self._place_results: list[PlaceSearchResult] = []
+
+        search_bar = ttk.Frame(self, padding=(8, 8, 8, 0))
+        search_bar.pack(fill="x")
+        ttk.Label(search_bar, text="Find place").pack(side="left")
+        self.search_var = tk.StringVar(self)
+        self.search_entry = ttk.Entry(search_bar, textvariable=self.search_var)
+        self.search_entry.pack(side="left", fill="x", expand=True, padx=6)
+        self.search_entry.bind("<Return>", self._submit_place_search)
+        self.search_button = ttk.Button(search_bar, text="Search", command=self._submit_place_search)
+        self.search_button.pack(side="left")
+        results_bar = ttk.Frame(self, padding=(8, 4, 8, 0))
+        results_bar.pack(fill="x")
+        self.search_results = ttk.Combobox(results_bar, state="disabled", width=48)
+        self.search_results.pack(side="left", fill="x", expand=True)
+        self.search_results.bind("<<ComboboxSelected>>", self._go_to_place)
+        self.go_to_button = ttk.Button(results_bar, text="Go to place", command=self._go_to_place, state="disabled")
+        self.go_to_button.pack(side="left", padx=(6, 0))
+        self.search_status = tk.StringVar(self, value="Search for a town, address or landmark using Photon (OSM data).")
+        ttk.Label(self, textvariable=self.search_status, padding=(8, 2), wraplength=680).pack(anchor="w")
 
         toolbar = ttk.Frame(self, padding=(8, 8, 8, 4))
         toolbar.pack(fill="x")
@@ -388,6 +459,85 @@ class OsmAreaPicker(tk.Toplevel):
         self.after(100, self._drain_tile_results)
         self.after_idle(self._redraw)
         self.grab_set()
+
+    def _submit_place_search(self, _event=None) -> None:
+        if self._closed or self._search_busy:
+            return
+        query = self.search_var.get().strip()
+        if not query:
+            self.search_status.set("Enter a place name or address.")
+            return
+        self._place_results = []
+        self.search_results.set("")
+        self.search_results.configure(values=(), state="disabled")
+        self.go_to_button.configure(state="disabled")
+        key = query.casefold()
+        if key in self._search_cache:
+            self._show_place_results(self._search_cache[key])
+            return
+        self._search_busy = True
+        self.search_button.configure(state="disabled")
+        self.search_status.set("Searching via Photon…")
+        self._search_executor.submit(self._search_worker, query)
+
+    def _search_worker(self, query: str) -> None:
+        try:
+            self._search_queue.put((query, search_places(query), None))
+        except Exception as exc:
+            self._search_queue.put((query, [], str(exc)))
+
+    def _drain_place_results(self) -> None:
+        try:
+            query, results, error = self._search_queue.get_nowait()
+        except queue.Empty:
+            return
+        self._search_busy = False
+        self.search_button.configure(state="normal")
+        if error is not None:
+            self.search_status.set("Place search failed. Check your connection or try again later.")
+            return
+        if len(self._search_cache) >= 128:
+            self._search_cache.pop(next(iter(self._search_cache)))
+        self._search_cache[query.casefold()] = results
+        if self.search_var.get().strip().casefold() != query.casefold():
+            self.search_status.set("Search text changed. Press Search to look up the new place.")
+            return
+        self._show_place_results(results)
+
+    def _show_place_results(self, results: list[PlaceSearchResult]) -> None:
+        self._place_results = results
+        if not results:
+            self.search_status.set("No places found. Try a town and country name.")
+            return
+        self.search_results.configure(
+            values=[f"{item.label} ({item.latitude:.4f}, {item.longitude:.4f})" for item in results],
+            state="readonly",
+        )
+        self.search_results.current(0)
+        self.go_to_button.configure(state="normal")
+        self.search_status.set(f"{len(results)} result(s). Choose a place or click Go to place.")
+
+    def _go_to_place(self, _event=None) -> None:
+        index = self.search_results.current()
+        if not 0 <= index < len(self._place_results):
+            return
+        place = self._place_results[index]
+        cells = self.selection_plan.cells if self.selection_plan is not None else CLASSIC_CELLS
+        try:
+            plan = plan_center_selection(
+                place.latitude, place.longitude, cells=cells, cell_size_metres=self.cell_size_metres,
+            )
+            bbox_dimensions_metres(plan.bbox)
+        except ValueError as exc:
+            self.search_status.set(f"Cannot select this place: {exc}")
+            return
+        self.selection_plan = plan
+        self.center_lat, self.center_lon = place.latitude, place.longitude
+        self._drag_start = self._drag_end = None
+        self.zoom = zoom_for_bbox(plan.bbox, self.canvas.winfo_width(), self.canvas.winfo_height())
+        self._update_selection_text()
+        self._redraw()
+        self.search_status.set("Place selected. Adjust the area if needed, then click Use area.")
 
     @staticmethod
     def _tile_cache_dir() -> Path:
@@ -515,6 +665,7 @@ class OsmAreaPicker(tk.Toplevel):
     def _drain_tile_results(self) -> None:
         if self._closed:
             return
+        self._drain_place_results()
         changed = False
         latest_error: str | None = None
         try:
@@ -717,6 +868,7 @@ class OsmAreaPicker(tk.Toplevel):
             return
         self._closed = True
         self._executor.shutdown(wait=False, cancel_futures=True)
+        self._search_executor.shutdown(wait=False, cancel_futures=True)
         try:
             self.grab_release()
         except tk.TclError:

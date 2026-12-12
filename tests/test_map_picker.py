@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
+import io
+import json
 import unittest
+from unittest.mock import patch
 
 from cwr_worldgen.location_example import square_bbox
 from cwr_worldgen.map_picker import (
@@ -11,12 +14,48 @@ from cwr_worldgen.map_picker import (
     plan_center_selection,
     plan_initial_selection,
     resize_area_selection,
+    search_places,
+    PlaceSearchResult,
     world_pixel_to_latlon,
     zoom_for_bbox,
 )
 
 
 class MapPickerTests(unittest.TestCase):
+    @patch("cwr_worldgen.map_picker.request.urlopen")
+    def test_place_search_encodes_query_and_parses_coordinates(self, urlopen) -> None:
+        feature = {
+            "geometry": {"type": "Point", "coordinates": [17.6389, 59.8586]},
+            "properties": {"name": "Uppsala", "city": "Uppsala", "country": "Sweden"},
+        }
+        malformed = {"geometry": {"type": "Point", "coordinates": [0, 90]}}
+        urlopen.return_value = io.BytesIO(json.dumps({
+            "features": [feature, malformed, feature],
+        }).encode())
+        results = search_places("Uppsala, Sweden", endpoint="https://example.test/api/")
+        self.assertEqual(results, [PlaceSearchResult("Uppsala, Sweden", 59.8586, 17.6389)])
+        req = urlopen.call_args.args[0]
+        self.assertIn("q=Uppsala%2C+Sweden", req.full_url)
+        self.assertIn("limit=8", req.full_url)
+        self.assertIn("CWR-Worldgen", req.get_header("User-agent"))
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 12)
+
+    @patch("cwr_worldgen.map_picker.request.urlopen")
+    def test_empty_place_search_does_not_use_network(self, urlopen) -> None:
+        self.assertEqual(search_places("   "), [])
+        urlopen.assert_not_called()
+
+    @patch("cwr_worldgen.map_picker.request.urlopen")
+    def test_no_place_results(self, urlopen) -> None:
+        urlopen.return_value = io.BytesIO(b'{"features": []}')
+        self.assertEqual(search_places("Nowhere"), [])
+
+    @patch("cwr_worldgen.map_picker.request.urlopen")
+    def test_place_search_network_error_propagates_to_worker(self, urlopen) -> None:
+        urlopen.side_effect = TimeoutError("offline")
+        with self.assertRaises(TimeoutError):
+            search_places("Uppsala")
+
     def test_web_mercator_round_trip(self) -> None:
         latitude, longitude = 59.42766, 16.89457
         x, y = latlon_to_world_pixel(latitude, longitude, 12)
