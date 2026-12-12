@@ -41,6 +41,26 @@ CWR Worldgen builds its maps from several geographic sources.
 
 **Overture Maps** can optionally supplement OpenStreetMap building data. This is particularly useful in areas where OSM contains incomplete building coverage.
 
+**Mapillary street furniture (optional)** downloads detected point objects from [Mapillary](https://www.mapillary.com/), not street-level photos. Enable it under Appearance and enter a free API token from the [developer portal](https://www.mapillary.com/dashboard/developers). Tokens are session-only in the GUI; CLI users can set the `MAPILLARY_ACCESS_TOKEN` environment variable and pass `--mapillary` to `fetch-sources`.
+
+The point-only zoom-14 vector tiles are selected from mapped road corridors, clipped to the selected area, and cached outside the frozen bundle. Traffic signs, advertising/information/store signs, sign supports, road markings and manholes are excluded. Benches, streetlights, bins and utility poles use existing stock models by default. Other detected furniture (mailboxes, generic poles, bike racks, fire hydrants, junction boxes, phone booths, parking meters and cameras) can be placed when you supply a suitable addon P3D.
+
+For additional or replacement models, create `mapillary_models.json` beside the executable (or in the launch working directory in source mode). Example, replacing the placeholder with your actual addon model:
+
+```json
+{
+  "mailbox": "your_addon\\your_mailbox.p3d",
+  "bench": "your_addon\\your_bench.p3d"
+}
+```
+
+Supported mapping keys: `bench`, `street_light`, `waste_bin`, `power_pole`, `pole`, `mailbox`, `bike_rack`, `fire_hydrant`, `junction_box`, `phone_booth`, `parking_meter`, `cctv_camera`. The P3Ds must be installed; add their source game/mod folder or PBO to Asset utilities. OSM power poles continue to use Worldgen's native utility placement system.
+
+Mapped furniture is placed ahead of inferred street clutter, with OSM precedence, nearby duplicate rejection and road, water, terrain and building checks. Inferred furniture remains in areas without observations. Keep the existing street furniture checkbox enabled to place these objects.
+
+Frozen sources preserve the original Overpass JSON, the enriched generator input, Mapillary coverage status and attribution. They can be rebuilt/regridded offline. To add or resume Mapillary for an existing source, refresh that source snapshot; already cached tiles are reused by default. To redownload cached tiles, additionally enable **Refresh cached Mapillary tiles** (CLI: `--refresh-mapillary-tiles`). HTTP authorization/rate-limit failures stop new requests; partial results remain usable and missing tiles are reported. Do not remove the accompanying Mapillary attribution from distributed worlds.
+
+
 Source data can be cached and reused, allowing the same selected area to be rebuilt without downloading and processing everything again.
 
 ## Buildings
