@@ -1,0 +1,338 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Read-only previews of building presets; no world build or generated files."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+import math
+import queue
+import sys
+import threading
+from typing import Sequence
+
+import numpy as np
+from PIL import Image, ImageTk
+
+from . import procedural_buildings as pb
+from .osm_house_modeler_styles import find_country_profile, load_country_profiles
+
+# Synthetic footprints rather than a prediction of the buildings in the selected area.
+SAMPLES = (
+    ("Rural house", "house", 8.0, 12.0, "rural"),
+    ("Town house", "house", 10.0, 16.0, "town_city"),
+    ("Apartment building", "apartments", 14.0, 24.0, "town_city"),
+)
+
+
+@dataclass(frozen=True)
+class PreviewSample:
+    label: str
+    image: Image.Image
+    detail: str
+
+
+def sample_key(identifier: str, center: tuple[float, float], sample, world_name: str = "preview"):
+    """Use the same style-aware variant selection as real building generation."""
+    _label, building, width, length, context = sample
+    lat, lon = center
+    tags = {"building": building}
+    profile = None
+    if identifier not in {"auto", "procedural-auto"}:
+        profile = find_country_profile(load_country_profiles(), identifier)
+        if profile is None:
+            raise ValueError(f"Unknown country preset: {identifier}")
+        tags["addr:country"] = profile.iso_alpha2
+    library = pb.ProceduralBuildingLibrary(world_name=world_name or "preview", cache_enabled=False)
+    # The runtime style adapter uses the projection midpoint when no placement
+    # coordinates are supplied. No real source bundle is needed for these samples.
+    library._modeler_projection = SimpleNamespace(south=lat, north=lat, west=lon, east=lon)
+    if profile is not None:
+        library.house_style_identifier = profile.identifier
+    return library.key_for(tags, width, length, settlement_context=context)
+
+
+def render_mesh(points, faces, textures, *, size=(300, 240), azimuth=35.0) -> Image.Image:
+    """Small orthographic UV renderer for the generator's in-memory visual LOD.
+
+    Uses an actual depth buffer (not painter sorting) and repeat-wrapped UVs.
+    No OpenGL, third-party tools, temporary P3Ds or texture conversion required.
+    """
+    width, height = size
+    points = np.asarray(points, dtype=float)
+    if not len(points):
+        raise ValueError("The model contains no preview vertices")
+    points = points - (points.min(axis=0) + points.max(axis=0)) / 2
+    a, e = math.radians(azimuth), math.radians(25)
+    right = np.array([math.cos(a), 0.0, math.sin(a)])
+    toward = np.array([math.sin(a)*math.cos(e), math.sin(e), -math.cos(a)*math.cos(e)])
+    up = np.cross(right, toward)
+    xy = np.column_stack((points @ right, -(points @ up)))
+    span = np.maximum(np.ptp(xy, axis=0), 0.01)
+    scale = min((width-28)/span[0], (height-28)/span[1])
+    xy = (xy-(xy.min(axis=0)+xy.max(axis=0))/2)*scale + (width/2, height/2)
+    depth = points @ toward
+    zbuf = np.full((height, width), -np.inf)
+    image = np.full((height, width, 3), 232, dtype=np.uint8)
+    texture_arrays = {name: np.asarray(im.convert("RGBA")) for name, im in textures.items()}
+
+    for face in faces:
+        vertices = face.vertices
+        for i in range(1, len(vertices)-1):
+            tri = (vertices[0], vertices[i], vertices[i+1])
+            idx = np.array([v[0] for v in tri], dtype=int)
+            p = xy[idx]
+            lo = np.maximum(np.floor(p.min(axis=0)).astype(int), 0)
+            hi = np.minimum(np.ceil(p.max(axis=0)).astype(int), (width-1, height-1))
+            if np.any(hi < lo):
+                continue
+            x0,y0 = p[0]; x1,y1 = p[1]; x2,y2 = p[2]
+            den = (y1-y2)*(x0-x2)+(x2-x1)*(y0-y2)
+            if abs(den) < 1e-8:
+                continue
+            x = np.arange(lo[0],hi[0]+1)[None,:]+0.5
+            y = np.arange(lo[1],hi[1]+1)[:,None]+0.5
+            w0 = ((y1-y2)*(x-x2)+(x2-x1)*(y-y2))/den
+            w1 = ((y2-y0)*(x-x2)+(x0-x2)*(y-y2))/den
+            w2 = 1-w0-w1
+            z = w0*depth[idx[0]]+w1*depth[idx[1]]+w2*depth[idx[2]]
+            subz = zbuf[lo[1]:hi[1]+1,lo[0]:hi[0]+1]
+            mask = (w0>=-1e-7)&(w1>=-1e-7)&(w2>=-1e-7)&(z>subz)
+            if not mask.any():
+                continue
+            tex = texture_arrays.get(face.texture)
+            normal = np.cross(points[idx[1]]-points[idx[0]],points[idx[2]]-points[idx[0]])
+            norm = np.linalg.norm(normal)
+            shade = 0.8 if norm < 1e-8 else 0.72+0.28*abs(normal @ toward/norm)
+            subim = image[lo[1]:hi[1]+1,lo[0]:hi[0]+1]
+            if tex is None:
+                subim[mask] = (np.array([175,180,185])*shade).astype(np.uint8)
+            else:
+                uv = np.array([(v[2],v[3]) for v in tri])
+                u = w0[mask]*uv[0,0]+w1[mask]*uv[1,0]+w2[mask]*uv[2,0]
+                v = w0[mask]*uv[0,1]+w1[mask]*uv[1,1]+w2[mask]*uv[2,1]
+                pixels = tex[(np.mod(v,1)*tex.shape[0]).astype(int),
+                             (np.mod(u,1)*tex.shape[1]).astype(int)]
+                rows,cols = np.nonzero(mask)
+                opaque = pixels[:,3]>=16
+                mask[rows[~opaque],cols[~opaque]] = False
+                subim[mask] = (pixels[opaque,:3]*shade).astype(np.uint8)
+            subz[mask] = z[mask]
+    return Image.fromarray(image)
+
+
+def procedural_previews(identifier: str, center: tuple[float,float], world_name="preview", azimuth=35.0):
+    results = []
+    for sample in SAMPLES:
+        key = sample_key(identifier, center, sample, world_name)
+        token = key.texture_style_token or key.regional_style
+        roof_token = f"{key.roof_style}|{key.roof_material}|{','.join(key.colour_palette[:4])}"
+        textures = {
+            "wall": pb._wall_texture_image(key.family, 128, token, key.texture_variant),
+            "front": pb._front_texture_image(key.family, 128, token, key.texture_variant, key.outbuilding_kind),
+            "roof": pb._roof_texture_image(roof_token, 128, key.texture_variant),
+            "foundation": pb._foundation_texture_image(128),
+        }
+        lod = pb._visual_lod(key, "wall", "roof", key.roof_pitch_degrees or 35.0,
+                            front_texture="front", foundation_texture="foundation",
+                            foundation_depth=key.foundation_depth_m)
+        image = render_mesh(lod.points,lod.faces,textures,azimuth=azimuth)
+        detail = f"{key.width_m:g} × {key.length_m:g} m · {key.roof_style} roof"
+        if key.wall_material:
+            detail += f" · {key.wall_material.replace('_',' ')}"
+        results.append(PreviewSample(sample[0], image, detail))
+    return results
+
+
+def stock_preview_models(identifier: str):
+    from .stock_building_extensions import _load_stock_preset_models
+    return _load_stock_preset_models((identifier,))
+
+
+def _stock_browser_modules():
+    """Reuse the existing standalone P3D browser backend in source/frozen builds."""
+    try:
+        import p3d_asset_browser_catalog as catalog
+        import p3d_texture_sources as sources
+        import p3d_texture_render as renderer
+    except ImportError:
+        tools = Path(__file__).resolve().parents[2] / "tools"
+        if not (tools / "p3d_asset_browser_catalog.py").is_file():
+            raise
+        sys.path.insert(0,str(tools))
+        try:
+            import p3d_asset_browser_catalog as catalog
+            import p3d_texture_sources as sources
+            import p3d_texture_render as renderer
+        finally:
+            sys.path.remove(str(tools))
+    return catalog, sources, renderer
+
+
+def stock_model_preview(model_path: str, roots: Sequence[Path], azimuth: float, cache: dict):
+    """Render the actual local P3D with the existing browser's texture resolver."""
+    from .assets import canonical_asset_path
+    catalog, sources, renderer = _stock_browser_modules()
+    if "catalogue" not in cache:
+        cache["catalogue"] = catalog.scan_catalogue(roots)
+        cache["resolver"] = sources.TextureResolver(roots)
+        cache["models"] = {canonical_asset_path(item.path): item for item in cache["catalogue"].models}
+    item = cache["models"].get(canonical_asset_path(model_path))
+    if item is None:
+        raise ValueError("Model not found in your asset roots. Add the game or mod folder under Utilities → Asset checker.")
+    model = catalog.load_model(item, cache["catalogue"], lod_quality="fast")
+    if not len(model.faces):
+        raise ValueError("This P3D's visual geometry could not be decoded.")
+    pixels, hits, misses = renderer.render_textured_model(
+        model.points, model.faces, cache["resolver"], model.source,
+        width=420, height=300, azim_deg=azimuth, elev_deg=25.0,
+    )
+    note = "Local P3D model"
+    if misses:
+        note += " · some faces have unresolved textures" if hits else " · textures unavailable"
+    return PreviewSample(model_path, Image.fromarray(pixels), note)
+
+
+def open_building_preset_preview(owner, options, selected, stock_ids):
+    """Open a browser without changing any of the wizard's selection checkboxes."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    win = tk.Toplevel(owner)
+    win.title("Building preset preview")
+    win.geometry("980x520")
+    win.minsize(720,440)
+    win.transient(owner)
+    win.columnconfigure(0,weight=1)
+    win.rowconfigure(3,weight=1)
+    ids = tuple(identifier for identifier,_ in options)
+    names = tuple(label for _,label in options)
+    controls = ttk.Frame(win,padding=10)
+    controls.grid(row=0,column=0,sticky="ew")
+    controls.columnconfigure(1,weight=1)
+    ttk.Label(controls,text="Building preset").grid(row=0,column=0,padx=(0,8))
+    picker = ttk.Combobox(controls,values=names,state="readonly")
+    picker.grid(row=0,column=1,sticky="ew")
+    picker.current(ids.index(selected[0]) if selected and selected[0] in ids else 0)
+    angle = [35.0]
+    stock_cache = {}
+    roots = tuple(Path(root).expanduser() for root in owner.asset_roots if str(root).strip())
+    center = owner._initial_map_selection()[0]
+    world_name = str(owner.vars["name"].get() or "preview")
+    status = tk.StringVar(win,value="")
+    model_picker = ttk.Combobox(win,state="disabled")
+    model_picker.grid(row=1,column=0,sticky="ew",padx=10)
+    ttk.Label(win,textvariable=status,wraplength=900,padding=8).grid(row=2,column=0,sticky="ew")
+    gallery = ttk.Frame(win,padding=10)
+    gallery.grid(row=3,column=0,sticky="nsew")
+    photos = []
+    models = []
+    results = queue.Queue()
+    busy = [False]
+    closed = [False]
+
+    def show(items):
+        for widget in gallery.winfo_children():
+            widget.destroy()
+        photos.clear()
+        for i,item in enumerate(items):
+            gallery.columnconfigure(i,weight=1)
+            card = ttk.Frame(gallery,padding=5)
+            card.grid(row=0,column=i,sticky="n")
+            ttk.Label(card,text=item.label,wraplength=270).pack()
+            photo = ImageTk.PhotoImage(item.image,master=win)
+            photos.append(photo)
+            ttk.Label(card,image=photo).pack(pady=5)
+            ttk.Label(card,text=item.detail,wraplength=270).pack()
+
+    def start():
+        if busy[0] or closed[0]:
+            return
+        identifier = ids[picker.current()]
+        is_stock = identifier in stock_ids
+        model = models[model_picker.current()] if is_stock and 0<=model_picker.current()<len(models) else None
+        if is_stock and model is None:
+            return
+        busy[0] = True
+        picker.configure(state="disabled")
+        model_picker.configure(state="disabled")
+        rotate.configure(state="disabled")
+        show([])
+        status.set("Rendering preview…" if not is_stock else "Finding local model and rendering preview…")
+        current_angle = angle[0]
+        def work():
+            try:
+                if is_stock:
+                    items = [stock_model_preview(model.model_path,roots,current_angle,stock_cache)]
+                else:
+                    items = procedural_previews(identifier,center,world_name,current_angle)
+                results.put((items,None))
+            except Exception as exc:
+                results.put(([],str(exc)))
+        threading.Thread(target=work,daemon=True,name="building-preset-preview").start()
+
+    def poll():
+        if closed[0]:
+            return
+        try:
+            items,error = results.get_nowait()
+        except queue.Empty:
+            win.after(60,poll)
+            return
+        busy[0] = False
+        picker.configure(state="readonly")
+        is_stock = ids[picker.current()] in stock_ids
+        model_picker.configure(state="readonly" if is_stock and models else "disabled")
+        rotate.configure(state="normal")
+        if error:
+            status.set(f"Preview unavailable: {error}")
+        else:
+            show(items)
+            status.set(
+                "Actual local model; texture availability depends on the installed assets."
+                if is_stock else
+                "Representative procedural samples, using actual generated geometry and textures. "
+                "Real buildings vary with footprints, OSM tags and terrain."
+            )
+        win.after(60,poll)
+
+    def choose(_event=None):
+        models.clear()
+        identifier = ids[picker.current()]
+        model_picker.set("")
+        model_picker.configure(values=(),state="disabled")
+        if identifier in stock_ids:
+            try:
+                models.extend(stock_preview_models(identifier))
+            except (OSError,ValueError,RuntimeError) as exc:
+                show([])
+                status.set(str(exc))
+                return
+            model_picker.configure(
+                values=[f"{m.model_path}  ·  {m.width_m:g} × {m.length_m:g} × {m.height_m:g} m" for m in models],
+                state="readonly",
+            )
+            if models:
+                model_picker.current(0)
+            if not roots:
+                show([])
+                status.set("Add the game/mod folder under Utilities → Asset checker to render these local models.")
+                return
+        start()
+
+    def turn():
+        angle[0] = (angle[0]+90)%360
+        start()
+
+    def close():
+        closed[0] = True
+        win.destroy()
+
+    rotate = ttk.Button(controls,text="Rotate 90°",command=turn)
+    rotate.grid(row=0,column=2,padx=8)
+    ttk.Button(controls,text="Close",command=close).grid(row=0,column=3)
+    picker.bind("<<ComboboxSelected>>",choose)
+    model_picker.bind("<<ComboboxSelected>>",lambda _event:start())
+    win.protocol("WM_DELETE_WINDOW",close)
+    win.after(60,poll)
+    choose()
