@@ -24,7 +24,7 @@ TILE_COUNT = 1 << ZOOM
 TILE_URL = "https://tiles.mapillary.com/maps/vtp/mly_map_feature_point/2"
 TOKEN_ENV = "MAPILLARY_ACCESS_TOKEN"
 # A conservative per-fetch ceiling; the service's own rate limit remains authoritative.
-MAX_REQUESTS = 20000
+MAX_REQUESTS = 15000
 MAX_TILE_BYTES = 16 * 1024 * 1024
 
 POINT_CLASSES = {
@@ -38,6 +38,8 @@ POINT_CLASSES = {
     "object--fire-hydrant": "fire_hydrant",
     "object--junction-box": "junction_box",
     "object--phone-booth": "phone_booth",
+    "object--parking-meter": "parking_meter",
+    "object--cctv-camera": "cctv_camera",
 }
 OSM_CLASSES = {
     ("amenity", "bench"): "bench",
@@ -51,6 +53,7 @@ OSM_CLASSES = {
     ("emergency", "fire_hydrant"): "fire_hydrant",
     ("man_made", "street_cabinet"): "junction_box",
     ("amenity", "telephone"): "phone_booth",
+    ("man_made", "surveillance"): "cctv_camera",
 }
 
 
@@ -137,7 +140,9 @@ def road_tiles(bbox, osm_document):
     bounds = _tile_range(bbox)
     chosen = set()
     for element in osm_document.get("elements", ()):
-        tags = element.get("tags", {})
+        if not isinstance(element, dict):
+            continue
+        tags = element.get("tags") or {}
         if element.get("type") != "way" or not tags.get("highway"):
             continue
         if tags.get("highway") in {"proposed", "construction", "raceway"}:
@@ -336,14 +341,48 @@ class PointIndex:
         return False
 
 
+def read_model_overrides():
+    """Optional model paths for furniture not available in vanilla CWA/OFP.
+
+    Resolve against the same storage base as the application, then freeze the
+    mapping in the source snapshot so offline builds remain deterministic.
+    """
+    from .gui_entry import storage_base_dir
+    path = storage_base_dir() / "mapillary_models.json"
+    if not path.is_file():
+        return {}
+    try:
+        document = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(document, dict):
+            raise ValueError("expected an object of furniture kind to P3D path")
+        result = {}
+        for kind, raw in document.items():
+            if kind not in POINT_CLASSES.values():
+                raise ValueError(f"unsupported furniture kind: {kind}")
+            if not isinstance(raw, str):
+                raise ValueError(f"{kind}: expected a P3D path string")
+            model = raw.strip().replace("/", "\\")
+            model.encode("ascii")
+            if (not model.casefold().endswith(".p3d") or ":" in model or
+                    any(part in {"", ".", ".."} for part in model.split("\\"))):
+                raise ValueError(f"{kind}: expected a relative addon P3D path")
+            result[kind] = model
+        return result
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise ValueError(f"Invalid Mapillary model mapping {path.name}: {exc}") from exc
+
+
 def furniture_features(document):
     """Return OSM furniture first, then Mapillary features, retaining provenance."""
     # Do not change legacy OSM-only worlds: this is an optional enrichment pass.
     if "cwr_mapillary_points" not in document:
         return ()
     rows = []
+    models = document.get("cwr_mapillary_models", {})
     for element in document.get("elements", ()):
-        tags = element.get("tags", {})
+        if not isinstance(element, dict):
+            continue
+        tags = element.get("tags") or {}
         kind = osm_kind(tags)
         # Native OSM power-pole placement is already handled by Worldgen.
         if element.get("type") == "node" and kind:
@@ -356,4 +395,7 @@ def furniture_features(document):
     for row in document["cwr_mapillary_points"]:
         if isinstance(row, dict) and row.get("kind") in POINT_CLASSES.values():
             rows.append({**row, "source": "mapillary"})
-    return tuple(sorted(rows, key=lambda row: (row["source"] != "osm", row["kind"], str(row["id"]))))
+    return tuple(sorted(
+        ({**row, "model": models.get(row["kind"], "")} for row in rows),
+        key=lambda row: (row["source"] != "osm", row["kind"], str(row["id"])),
+    ))
