@@ -16,6 +16,7 @@ from cwr_worldgen.building_preset_preview import (
     render_mesh,
     sample_key,
     stock_preview_models,
+    stock_preview_groups,
     _preview_asset_record,
     stock_model_preview,
 )
@@ -59,6 +60,32 @@ class BuildingPresetPreviewTests(unittest.TestCase):
         models = stock_preview_models(STOCK_BUILDING_RESISTANCE_PRESET)
         self.assertTrue(models)
         self.assertTrue(all(m.model_path.casefold().endswith(".p3d") for m in models))
+
+    def test_stock_preview_groups_use_catalogue_categories(self):
+        def model(path, categories=(), families=()):
+            return SimpleNamespace(model_path=path, categories=categories, families=families)
+        house = model("o/house.p3d", ("Residential",))
+        shop = model("o/shop.p3d", ("Residential", "Commercial"))
+        ruin = model("o/ruin.p3d", ("Ruins",))
+        legacy = model("o/legacy.p3d", families=("industrial",))
+        unknown = model("o/unknown.p3d")
+        groups = stock_preview_groups((ruin, shop, house, legacy, unknown, house))
+        self.assertEqual(list(groups), [
+            "Residential", "Commercial", "Industrial", "Ruins", "Uncategorized",
+        ])
+        self.assertEqual(groups["Residential"], (house, shop))
+        self.assertEqual(groups["Commercial"], (shop,))
+        self.assertEqual(groups["Industrial"], (legacy,))
+        self.assertEqual(groups["Uncategorized"], (unknown,))
+
+    def test_stock_preview_groups_include_every_catalogue_model(self):
+        models = stock_preview_models(STOCK_BUILDING_RESISTANCE_PRESET)
+        groups = stock_preview_groups(models)
+        self.assertIn("Residential", groups)
+        self.assertEqual(
+            {m.model_path for members in groups.values() for m in members},
+            {m.model_path for m in models},
+        )
 
     def test_exact_lookup_does_not_request_full_archive_fallback(self):
         with TemporaryDirectory() as tmp:
