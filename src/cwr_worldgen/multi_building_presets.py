@@ -68,8 +68,7 @@ def selected_building_jsons(value: object) -> tuple[str, ...]:
     result: list[str] = []
     for identifier in selected:
         if identifier in stock_ext.STOCK_BUILDING_PRESETS:
-            path = stock_ext._STOCK_CATALOGUE_BY_PRESET[identifier]
-            name = f"data/{path.name}"
+            name = stock_ext.stock_catalogue_reference(identifier)
         elif identifier == PROCEDURAL_AUTO_PRESET:
             # Automatic is deliberately not one concrete JSON selection.
             continue
@@ -872,10 +871,38 @@ def _install_gui() -> None:
                 label = labels[0]
                 parent = label.master
                 row = stock_ext._building_preset_grid_row(label) + 4
+                actions = gui.ttk.Frame(parent)
+                actions.grid(row=row, column=1, sticky="w", pady=(6, 0))
                 gui.ttk.Button(
-                    parent, text="Preview building presets…",
+                    actions, text="Preview building presets…",
                     command=self._open_building_preset_preview,
-                ).grid(row=row, column=1, sticky="w", pady=(6, 0))
+                ).pack(side="left")
+                gui.ttk.Button(
+                    actions, text="Open custom preset folder…",
+                    command=self._open_custom_building_preset_dir,
+                ).pack(side="left", padx=(8, 0))
+                if stock_ext.CUSTOM_PRESET_WARNINGS:
+                    gui.ttk.Button(
+                        actions, text="Preset warnings…",
+                        command=self._show_custom_building_preset_warnings,
+                    ).pack(side="left", padx=(8, 0))
+
+            def _open_custom_building_preset_dir(self) -> None:
+                self._open_path(str(stock_ext.custom_building_preset_dir()))
+                gui.messagebox.showinfo(
+                    "Custom building presets",
+                    "Copy P3D Categoriser building catalogue JSONs into this folder. "
+                    "A file with the same name as a bundled catalogue overrides it; "
+                    "a new filename adds a new preset. Restart Worldgen to reload presets.",
+                    parent=self,
+                )
+
+            def _show_custom_building_preset_warnings(self) -> None:
+                gui.messagebox.showwarning(
+                    "Custom building presets",
+                    "\n".join(stock_ext.CUSTOM_PRESET_WARNINGS),
+                    parent=self,
+                )
 
             def _open_building_preset_preview(self) -> None:
                 from .building_preset_preview import open_building_preset_preview
