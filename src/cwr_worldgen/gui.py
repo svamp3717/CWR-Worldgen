@@ -1759,6 +1759,38 @@ class WorldgenGui(tk.Tk):
         ttk.Button(buttons, text="Reset to recommended 6.4 km default", command=self._reset_default_area).pack(side="left", padx=8)
         ttk.Checkbutton(area_box, text="Download a reference map image", variable=self._var("reference_map", True, boolean=True)).pack(anchor="w", pady=(10, 0))
 
+        sources = ttk.LabelFrame(area_box, text="Additional data sources", padding=10)
+        sources.pack(fill="x", pady=(12, 0))
+        ttk.Checkbutton(sources, text="Download/merge Overture building data",
+                        variable=self._var("overture_buildings", True, boolean=True)).pack(anchor="w", pady=2)
+        mapillary = self._var("mapillary", False, boolean=True)
+        ttk.Checkbutton(sources, text="Download Mapillary street furniture (optional)",
+                        variable=mapillary).pack(anchor="w", pady=2)
+        token_row = ttk.Frame(sources)
+        token_row.pack(fill="x", pady=(6, 2))
+        ttk.Label(token_row, text="Mapillary access token").pack(side="left", padx=(0, 8))
+        from .mapillary import TOKEN_ENV
+        # Do not register this variable in self.vars: that dictionary is saved
+        # to profiles and passed to the build/review command constructors.
+        self._mapillary_token_var = tk.StringVar(master=self, value=os.environ.get(TOKEN_ENV, ""))
+        self._mapillary_token_entry = ttk.Entry(token_row, textvariable=self._mapillary_token_var, show="*", width=32)
+        self._mapillary_token_entry.pack(side="left", fill="x", expand=True)
+        ttk.Button(token_row, text="Get access token…",
+                   command=lambda: __import__("webbrowser").open("https://www.mapillary.com/dashboard/developers")).pack(side="left", padx=(8, 0))
+        self._mapillary_refresh_check = ttk.Checkbutton(
+            sources, text="Refresh cached Mapillary tiles",
+            variable=self._var("mapillary_refresh_tiles", False, boolean=True),
+        )
+        self._mapillary_refresh_check.pack(anchor="w", pady=2)
+        ttk.Label(sources, text="Token is kept for this session only. Cached tiles are reused by default. Existing frozen bundles can be built offline.",
+                  style="Hint.TLabel", wraplength=680).pack(anchor="w", pady=(4, 0))
+        def update_mapillary_controls(*_args):
+            state = "normal" if mapillary.get() else "disabled"
+            self._mapillary_token_entry.configure(state=state)
+            self._mapillary_refresh_check.configure(state=state)
+        mapillary.trace_add("write", update_mapillary_controls)
+        update_mapillary_controls()
+
         existing_box = ttk.LabelFrame(body, text="Source preview", style="Section.TLabelframe", padding=12)
         existing_box.pack(fill="x", pady=(10, 0))
         self.existing_source_box = existing_box
@@ -2426,8 +2458,6 @@ class WorldgenGui(tk.Tk):
             ("Bridge decks", "bridges", True),
             ("Procedural bridges (instead of Nogova)", "procedural_bridges", True),
             ("Fill empty residential areas", "residential_infill", True),
-            ("Download/merge Overture building data", "overture_buildings", True),
-            ("Download Mapillary street furniture (optional)", "mapillary", False),
             ("Rural vegetation", "rural_vegetation", True),
             ("Tall grass in OSM meadows", "meadow_grass", True),
             ("Field hay bales (disabled; barn-only clutter)", "haybales", False),
@@ -2454,13 +2484,6 @@ class WorldgenGui(tk.Tk):
                 padx=(0, 32),
                 pady=3,
             )
-
-        ttk.Button(common, text="Mapillary source / get access token",
-                   command=lambda: __import__("webbrowser").open("https://www.mapillary.com/dashboard/developers")).grid(
-                       row=(len(choices)+1)//2, column=0, sticky="w", pady=4)
-        ttk.Checkbutton(common, text="Refresh cached Mapillary tiles",
-                        variable=self._var("mapillary_refresh_tiles", False, boolean=True)).grid(
-                            row=(len(choices)+1)//2, column=1, sticky="w", pady=4)
 
         advanced = Disclosure(body, "Advanced generation, cache and PBO settings", self._var("show_advanced", False, boolean=True))
         advanced.pack(fill="x", pady=(14, 0))
@@ -3522,7 +3545,9 @@ class WorldgenGui(tk.Tk):
             return
         if any("--mapillary" in command for command, _description in jobs):
             from .mapillary import TOKEN_ENV
-            if not os.environ.get(TOKEN_ENV, "").strip():
+            token_var = getattr(self, "_mapillary_token_var", None)
+            token = token_var.get().strip() if token_var is not None else os.environ.get(TOKEN_ENV, "").strip()
+            if not token:
                 from tkinter import simpledialog
                 token = simpledialog.askstring(
                     "Mapillary access token",
@@ -3533,7 +3558,9 @@ class WorldgenGui(tk.Tk):
                 )
                 if not token or not token.strip():
                     return
-                os.environ[TOKEN_ENV] = token.strip()
+                if token_var is not None:
+                    token_var.set(token.strip())
+            os.environ[TOKEN_ENV] = token.strip()
         self._stop_requested.clear()
         self._pipeline_jobs = jobs
         self._pipeline_position = 0
