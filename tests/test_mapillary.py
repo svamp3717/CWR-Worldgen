@@ -115,6 +115,22 @@ def test_optional_gui_flag_and_no_secret_in_command():
     assert "access_token" not in " ".join(command)
 
 
+def test_session_token_is_not_serialized_in_gui_profiles():
+    from types import SimpleNamespace
+    from cwr_worldgen.gui import WorldgenGui
+
+    secret = "test-token-not-for-profiles"
+    owner = SimpleNamespace(
+        vars={"mapillary": SimpleNamespace(get=lambda: True),
+              "mapillary_refresh_tiles": SimpleNamespace(get=lambda: False)},
+        _mapillary_token_var=SimpleNamespace(get=lambda: secret),
+        asset_roots=[],
+    )
+    profile = WorldgenGui._profile_document(owner)
+    assert profile["values"]["mapillary"] is True
+    assert secret not in json.dumps(profile)
+
+
 def test_raw_and_normalized_frozen_source_and_regrid(tmp_path):
     root = tmp_path / "source"
     elevation = root / "elevation" / "raw"
