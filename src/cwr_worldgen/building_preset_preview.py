@@ -20,8 +20,8 @@ from .osm_house_modeler_styles import find_country_profile, load_country_profile
 # Synthetic footprints rather than a prediction of the buildings in the selected area.
 SAMPLES = (
     ("Rural house", "house", 8.0, 12.0, "rural"),
-    ("Town house", "house", 10.0, 16.0, "town_city"),
-    ("Apartment building", "apartments", 14.0, 24.0, "town_city"),
+    ("Town house", "house", 10.0, 16.0, "town"),
+    ("Apartment building", "apartments", 14.0, 24.0, "city"),
 )
 
 
@@ -111,8 +111,8 @@ def render_mesh(points, faces, textures, *, size=(300, 240), azimuth=35.0) -> Im
                 uv = np.array([(v[2],v[3]) for v in tri])
                 u = w0[mask]*uv[0,0]+w1[mask]*uv[1,0]+w2[mask]*uv[2,0]
                 v = w0[mask]*uv[0,1]+w1[mask]*uv[1,1]+w2[mask]*uv[2,1]
-                pixels = tex[(np.mod(v,1)*tex.shape[0]).astype(int),
-                             (np.mod(u,1)*tex.shape[1]).astype(int)]
+                pixels = tex[(np.mod(v,1)*tex.shape[0]).astype(int) % tex.shape[0],
+                             (np.mod(u,1)*tex.shape[1]).astype(int) % tex.shape[1]]
                 rows,cols = np.nonzero(mask)
                 opaque = pixels[:,3]>=16
                 mask[rows[~opaque],cols[~opaque]] = False
@@ -158,7 +158,7 @@ def _stock_browser_modules():
     except ImportError:
         tools = Path(__file__).resolve().parents[2] / "tools"
         if not (tools / "p3d_asset_browser_catalog.py").is_file():
-            raise
+            raise RuntimeError("The bundled P3D preview backend is unavailable in this installation.") from None
         sys.path.insert(0,str(tools))
         try:
             import p3d_asset_browser_catalog as catalog
@@ -216,7 +216,12 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
     picker.current(ids.index(selected[0]) if selected and selected[0] in ids else 0)
     angle = [35.0]
     stock_cache = {}
-    roots = tuple(Path(root).expanduser() for root in owner.asset_roots if str(root).strip())
+    from .gui import resolve_gui_path
+    root_values = list(owner.asset_roots)
+    game_folder = owner.vars.get("game_folder")
+    if game_folder is not None and str(game_folder.get()).strip():
+        root_values.append(str(game_folder.get()))
+    roots = tuple(dict.fromkeys(resolve_gui_path(root) for root in root_values if str(root).strip()))
     center = owner._initial_map_selection()[0]
     world_name = str(owner.vars["name"].get() or "preview")
     status = tk.StringVar(win,value="")
@@ -240,7 +245,11 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
             card = ttk.Frame(gallery,padding=5)
             card.grid(row=0,column=i,sticky="n")
             ttk.Label(card,text=item.label,wraplength=270).pack()
-            photo = ImageTk.PhotoImage(item.image,master=win)
+            image = item.image.copy()
+            if len(items) > 1:
+                available = max(200, (win.winfo_width() - 70) // len(items))
+                image.thumbnail((available, 240), Image.Resampling.LANCZOS)
+            photo = ImageTk.PhotoImage(image,master=win)
             photos.append(photo)
             ttk.Label(card,image=photo).pack(pady=5)
             ttk.Label(card,text=item.detail,wraplength=270).pack()
@@ -316,6 +325,7 @@ def open_building_preset_preview(owner, options, selected, stock_ids):
                 model_picker.current(0)
             if not roots:
                 show([])
+                rotate.configure(state="disabled")
                 status.set("Add the game/mod folder under Utilities → Asset checker to render these local models.")
                 return
         start()
