@@ -553,6 +553,7 @@ def locate_assets_fast(
     cache_dir: Path | None = None,
     use_cache: bool = True,
     refresh: bool = False,
+    allow_archive_fallback: bool = True,
 ) -> _assets.AssetScanResult:
     """Locate exact assets without dependency validation or exhaustive fallback.
 
@@ -589,7 +590,7 @@ def locate_assets_fast(
     # reader before declaring it absent. This covers wrapper/mod-package PBOs
     # containing nested AddOns/*.pbo members and uncommon prefix metadata without
     # turning ordinary game-folder road discovery into a recursive full scan.
-    if missing:
+    if missing and allow_archive_fallback:
         explicit_pbos = tuple(
             root for root in root_paths
             if root.is_file() and is_pbo_path(root)
